@@ -1,0 +1,15 @@
+{
+  "name": "remarkable-live-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time reMarkable 2 pen stroke viewer over USB-C SSH",
+  "scripts": {
+    "start": "node server.mjs",
+    "build:hud": "swiftc -O -framework AppKit -framework WebKit -framework Vision -framework CoreText viewer/ReMarkableHUD.swift -o viewer/ReMarkableHUD"
+  },
+  "dependencies": {
+    "ssh2": "^1.16.0",
+    "ws": "^8.18.0"
+  }
+}
