@@ -791,7 +791,9 @@ function openFixWindow() {
 
 function moveFixWindow(dx, dy) {
   if (fixState.native) {
-    notifyHud('fixMove', { dx, dy });
+    // El área activa de la tableta se mapea a la ventana del HUD; un pequeño
+    // factor hace que la nota recorra la pantalla del Mac con naturalidad.
+    notifyHud('fixMove', { dx: dx * 2, dy: dy * 2 });
     return;
   }
   const maxX = Math.max(0, state.sheetW - fixState.w);
