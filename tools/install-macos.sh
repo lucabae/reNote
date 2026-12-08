@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="reMarkable Live Viewer"
+APP_NAME="reNote"
 OPEN_AFTER=1
 for arg in "$@"; do
   case "$arg" in

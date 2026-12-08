@@ -968,7 +968,7 @@ process.on('SIGTERM', shutdown);
 const basePort = Number(process.env.PORT) || 3789;
 const port = await listenWithFallback(httpServer, basePort);
 const viewerUrl = `http://127.0.0.1:${port}`;
-console.log(`reMarkable Live Viewer listening on ${viewerUrl}`);
+console.log(`reNote listening on ${viewerUrl}`);
 
 if (process.env.RM_PASSWORD) {
   rm.connect({

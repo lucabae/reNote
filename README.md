@@ -1,4 +1,4 @@
-# reMarkable Live Viewer
+# reNote
 
 Live viewer and remote control for a reMarkable 2 tablet over USB-C.
 
@@ -32,7 +32,7 @@ npm install
 npm run install:macos
 ```
 
-`install:macos` builds the native HUD, creates `reMarkable Live Viewer.app` and copies it to `/Applications` (or `~/Applications` if that is not writable), then opens it. After that, launch it from Finder, Spotlight or the Dock. Add `--no-open` to skip opening it:
+`install:macos` builds the native HUD, creates `reNote.app` and copies it to `/Applications` (or `~/Applications` if that is not writable), then opens it. After that, launch it from Finder, Spotlight or the Dock. Add `--no-open` to skip opening it:
 
 ```bash
 npm run install:macos -- --no-open
@@ -68,16 +68,16 @@ npm start
 
 ```bash
 npm run build:app
-open "dist/reMarkable Live Viewer.app"
+open "dist/reNote.app"
 ```
 
-This generates `dist/reMarkable Live Viewer.app`, a thin wrapper that starts `node server.mjs` for you. Double-click it from Finder, drag it to the Dock or to `/Applications`.
+This generates `dist/reNote.app`, a thin wrapper that starts `node server.mjs` for you. Double-click it from Finder, drag it to the Dock or to `/Applications`.
 
 - The bundle stores the absolute path of this project, so rebuild it (`npm run build:app`) if you move the folder or switch Node installations.
 - Only one instance runs at a time. A second double-click is ignored while the viewer is open.
 - The window always opens docked to the right edge of the screen under the mouse pointer, vertically centred.
 - To stop it, use the pencil icon in the menu bar → **Quit** in the HUD. Node and the server shut down with it.
-- Server logs go to `~/Library/Logs/reMarkableLiveViewer.log`.
+- Server logs go to `~/Library/Logs/reNote.log`.
 - `npm install` and `npm run build:hud` must have been run at least once, since the app only starts the server.
 
 ## Usage

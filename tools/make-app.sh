@@ -5,7 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="reMarkable Live Viewer"
+APP_NAME="reNote"
 DIST_DIR="$ROOT/dist"
 APP="$DIST_DIR/$APP_NAME.app"
 NODE_BIN="$(command -v node || true)"
@@ -32,7 +32,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>$APP_NAME</string>
   <key>CFBundleDisplayName</key><string>$APP_NAME</string>
-  <key>CFBundleIdentifier</key><string>local.remarkable.liveviewer</string>
+  <key>CFBundleIdentifier</key><string>app.renote.viewer</string>
   <key>CFBundleExecutable</key><string>launcher</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1.0</string>
@@ -50,7 +50,7 @@ cat > "$APP/Contents/MacOS/launcher" <<LAUNCHER
 set -u
 PROJECT="$ROOT"
 NODE_BIN="$NODE_BIN"
-LOG="\$HOME/Library/Logs/reMarkableLiveViewer.log"
+LOG="\$HOME/Library/Logs/reNote.log"
 
 fail() {
   /usr/bin/osascript -e "display alert \\"$APP_NAME\\" message \\"\$1\\" as critical" >/dev/null 2>&1
