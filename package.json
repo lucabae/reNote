@@ -6,7 +6,9 @@
   "description": "Real-time reMarkable 2 pen stroke viewer over USB-C SSH",
   "scripts": {
     "start": "node server.mjs",
-    "build:hud": "swiftc -O -framework AppKit -framework WebKit -framework Vision -framework CoreText viewer/ReMarkableHUD.swift -o viewer/ReMarkableHUD"
+    "build:hud": "swiftc -O -framework AppKit -framework WebKit -framework Vision -framework CoreText viewer/ReMarkableHUD.swift -o viewer/ReMarkableHUD",
+    "build:app": "bash tools/make-app.sh",
+    "install:macos": "bash tools/install-macos.sh"
   },
   "dependencies": {
     "ssh2": "^1.16.0",

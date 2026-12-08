@@ -3,6 +3,7 @@ history/
 captures/
 settings.json
 viewer/ReMarkableHUD
+dist/
 .DS_Store
 *.log
 .env
