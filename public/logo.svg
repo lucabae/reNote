@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">reNote</title>
+  <rect x="7" y="7" width="114" height="114" rx="31" fill="#fbfaf7" stroke="#141416" stroke-opacity=".12" stroke-width="2"/>
+  <path d="M39 19h31l22 22v51a10 10 0 0 1-10 10H39a10 10 0 0 1-10-10V29a10 10 0 0 1 10-10Z" fill="#fffefb" stroke="#141416" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M70 19v16a6 6 0 0 0 6 6h16" fill="none" stroke="#141416" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M43 69c5-4 9-14 14-17 4-3 9-1 7 4-2 5-8 7-10 12-2 4 1 7 6 5 5-2 10-8 16-14" fill="none" stroke="#141416" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="78" cy="58" r="3.8" fill="#2563eb"/>
+</svg>

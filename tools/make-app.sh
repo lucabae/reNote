@@ -21,9 +21,40 @@ fi
 if [ ! -x "$ROOT/viewer/ReMarkableHUD" ]; then
   echo "warning: viewer/ReMarkableHUD missing, run 'npm run build:hud' first" >&2
 fi
+for utility in sips iconutil; do
+  if ! command -v "$utility" >/dev/null 2>&1; then
+    echo "error: $utility is required to build the macOS app icon." >&2
+    exit 1
+  fi
+done
+if [ ! -f "$ROOT/public/logo.svg" ]; then
+  echo "error: public/logo.svg not found; cannot build the app icon." >&2
+  exit 1
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+# Build a complete macOS icon from the shared SVG mark.
+ICONSET_DIR="$APP/Contents/Resources/reNote.iconset"
+ICONSET_LARGE="$ICONSET_DIR/icon_512x512@2x.png"
+mkdir -p "$ICONSET_DIR"
+sips -s format png --resampleWidth 1024 "$ROOT/public/logo.svg" --out "$ICONSET_LARGE" >/dev/null
+while IFS=' ' read -r icon_size icon_name; do
+  sips -z "$icon_size" "$icon_size" "$ICONSET_LARGE" --out "$ICONSET_DIR/$icon_name" >/dev/null
+done <<'ICON_SIZES'
+16 icon_16x16.png
+32 icon_16x16@2x.png
+32 icon_32x32.png
+64 icon_32x32@2x.png
+128 icon_128x128.png
+256 icon_128x128@2x.png
+256 icon_256x256.png
+512 icon_256x256@2x.png
+512 icon_512x512.png
+ICON_SIZES
+iconutil -c icns "$ICONSET_DIR" -o "$APP/Contents/Resources/reNote.icns"
+rm -rf "$ICONSET_DIR"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -33,6 +64,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>$APP_NAME</string>
   <key>CFBundleDisplayName</key><string>$APP_NAME</string>
   <key>CFBundleIdentifier</key><string>app.renote.viewer</string>
+  <key>CFBundleIconFile</key><string>reNote.icns</string>
   <key>CFBundleExecutable</key><string>launcher</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1.0</string>
