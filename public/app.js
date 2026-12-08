@@ -1,5 +1,6 @@
 import { TripleTapDetector } from '/gestures.js';
 import { recognizeCommandLetter, resolveCommandRecognition } from '/recognizer.js';
+import { sound } from '/sound.js';
 
 const PAPER_BG = '#FBFAF7';
 const INK_COLOR = '#141416';
@@ -18,17 +19,27 @@ const historyBtn = document.getElementById('historyBtn');
 const hideBtn = document.getElementById('hideBtn');
 const sendBtn = document.getElementById('sendBtn');
 const settingsBtn = document.getElementById('settingsBtn');
+const soundBtn = document.getElementById('soundBtn');
 
 const inkCanvas = document.getElementById('inkCanvas');
 const commandCanvas = document.getElementById('commandCanvas');
 const cursorCanvas = document.getElementById('cursorCanvas');
+const emptyHint = document.getElementById('emptyHint');
 const commandBanner = document.getElementById('commandBanner');
+const commandTimerBar = document.getElementById('commandTimerBar');
 const toastEl = document.getElementById('toast');
+const pageWipe = document.getElementById('pageWipe');
+const saveBadge = document.getElementById('saveBadge');
+
+const connectionChip = document.getElementById('connectionChip');
+const connectionChipBtn = document.getElementById('connectionChipBtn');
+const connectionText = document.getElementById('connectionText');
 
 const historyModal = document.getElementById('historyModal');
 const closeHistoryBtn = document.getElementById('closeHistoryBtn');
 const historyGrid = document.getElementById('historyGrid');
 const historyEmpty = document.getElementById('historyEmpty');
+const historyMeta = document.getElementById('historyMeta');
 
 const connectModal = document.getElementById('connectModal');
 const closeModalBtn = document.getElementById('closeModalBtn');
@@ -36,6 +47,7 @@ const connectForm = document.getElementById('connectForm');
 const hostInput = document.getElementById('hostInput');
 const userInput = document.getElementById('userInput');
 const passwordInput = document.getElementById('passwordInput');
+const passwordToggle = document.getElementById('passwordToggle');
 const rememberInput = document.getElementById('rememberInput');
 const submitConnectBtn = document.getElementById('submitConnectBtn');
 const modalError = document.getElementById('modalError');
@@ -61,6 +73,13 @@ const fixCloseBtn = document.getElementById('fixCloseBtn');
 
 function isModalOpen() {
   return !connectModal.hidden || !historyModal.hidden || !settingsModal.hidden || !confirmModal.hidden;
+}
+
+function updateEmptyHint() {
+  const hasInk = state.strokes.length > 0 || state.activeStroke !== null;
+  const hide = hasInk || isModalOpen() || commandState.active || fixState.active;
+  emptyHint?.classList.toggle('is-hidden', hide);
+  document.body.classList.toggle('has-modal', isModalOpen());
 }
 
 const tripleTap = new TripleTapDetector();
@@ -105,6 +124,8 @@ const fixState = {
 
 let ws = null;
 let toastTimer = null;
+let toastHideTimer = null;
+let saveBadgeTimer = null;
 let visionReqSeq = 0;
 const pendingVisionReqs = new Map();
 
@@ -215,14 +236,154 @@ function hasNativeHud() {
   }
 }
 
-function showToast(message) {
+function showToast(message, type = 'info', { silent = false } = {}) {
   toastEl.textContent = message;
+  toastEl.dataset.type = type;
   toastEl.hidden = false;
+  toastEl.classList.remove('is-shown');
+  void toastEl.offsetWidth;
+  toastEl.classList.add('is-shown');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.hidden = true;
-  }, 2400);
+  clearTimeout(toastHideTimer);
+  toastTimer = setTimeout(hideToast, 2600);
+  if (!silent) {
+    if (type === 'error') {
+      sound.play('error');
+    } else if (type === 'success') {
+      sound.play('success');
+    }
+  }
 }
+
+function hideToast() {
+  toastEl.classList.remove('is-shown');
+  clearTimeout(toastHideTimer);
+  toastHideTimer = setTimeout(() => {
+    toastEl.hidden = true;
+  }, 220);
+}
+
+function playPageWipe() {
+  pageWipe.classList.remove('is-active');
+  void pageWipe.offsetWidth;
+  pageWipe.classList.add('is-active');
+}
+
+function flashSaved() {
+  saveBadge.classList.add('is-shown');
+  clearTimeout(saveBadgeTimer);
+  saveBadgeTimer = setTimeout(() => {
+    saveBadge.classList.remove('is-shown');
+  }, 1600);
+}
+
+function pulseButton(button) {
+  button.classList.remove('is-success');
+  void button.offsetWidth;
+  button.classList.add('is-success');
+  setTimeout(() => button.classList.remove('is-success'), 720);
+}
+
+const overlayCloseTimers = new WeakMap();
+const OVERLAY_CLOSE_MS = 180;
+
+function openOverlay(element) {
+  const pending = overlayCloseTimers.get(element);
+  if (pending) {
+    clearTimeout(pending);
+    overlayCloseTimers.delete(element);
+  }
+  hideBarForPen();
+  hideToast();
+  element.classList.remove('is-closing');
+  element.hidden = false;
+  updateEmptyHint();
+  sound.play('open');
+}
+
+function closeOverlay(element, { silent = false } = {}) {
+  if (element.hidden) return;
+  element.classList.add('is-closing');
+  updateEmptyHint();
+  if (!silent) {
+    sound.play('close');
+  }
+  const timer = setTimeout(() => {
+    element.hidden = true;
+    element.classList.remove('is-closing');
+    overlayCloseTimers.delete(element);
+    updateEmptyHint();
+  }, OVERLAY_CLOSE_MS);
+  overlayCloseTimers.set(element, timer);
+}
+
+function isTypingTarget(element) {
+  return Boolean(
+    element &&
+      (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable),
+  );
+}
+
+for (const eventName of ['pointerdown', 'keydown']) {
+  window.addEventListener(eventName, () => sound.unlock(), { once: true, capture: true });
+}
+
+const SILENT_CLICK_IDS = new Set([
+  'undoBtn',
+  'clearBtn',
+  'saveHistoryBtn',
+  'sendBtn',
+  'historyBtn',
+  'settingsBtn',
+  'hideBtn',
+  'soundBtn',
+  'closeHistoryBtn',
+  'closeSettingsBtn',
+  'closeModalBtn',
+  'confirmCloseBtn',
+  'confirmCancelBtn',
+  'confirmDeleteBtn',
+  'saveSettingsBtn',
+]);
+let lastToggleSoundAt = 0;
+
+document.addEventListener(
+  'click',
+  (event) => {
+    const target =
+      event.target instanceof Element
+        ? event.target.closest('button, .history-card, .agent-option, #rememberInput')
+        : null;
+    if (!target || target.disabled) return;
+    if (SILENT_CLICK_IDS.has(target.id)) return;
+    if (
+      target.classList.contains('history-card') ||
+      target.classList.contains('history-delete') ||
+      target.classList.contains('history-send')
+    ) {
+      return;
+    }
+    if (target.classList.contains('agent-option')) {
+      if (target.classList.contains('is-unavailable')) return;
+      const now = performance.now();
+      if (now - lastToggleSoundAt > 40) {
+        lastToggleSoundAt = now;
+        sound.play('toggle');
+      }
+      return;
+    }
+    if (target.id === 'passwordToggle' || target.id === 'rememberInput') {
+      const now = performance.now();
+      if (now - lastToggleSoundAt > 40) {
+        lastToggleSoundAt = now;
+        sound.play('toggle');
+      }
+      return;
+    }
+    sound.play('tap');
+  },
+  true,
+);
 
 function toCanvasXY(nx, ny, width = state.sheetW, height = state.sheetH) {
   return {
@@ -426,6 +587,7 @@ function drawCursor() {
 function updateActionButtons() {
   undoBtn.disabled = state.undoStack.length === 0;
   clearBtn.disabled = state.strokes.length === 0 && !state.activeStroke;
+  updateEmptyHint();
 }
 
 function renderCompositePngDataUrl() {
@@ -501,9 +663,10 @@ function queueHistoryAutosave() {
         }),
       });
       if (!res.ok) throw new Error('Could not autosave');
+      flashSaved();
     })
     .catch((err) => {
-      showToast(`Save error: ${err.message}`);
+      showToast(`Save error: ${err.message}`, 'error');
     });
 }
 
@@ -532,6 +695,7 @@ async function refreshHistoryList() {
     const data = await res.json();
     const items = Array.isArray(data.items) ? data.items : [];
     historyGrid.innerHTML = '';
+    historyMeta.textContent = items.length === 0 ? 'No notes yet' : `${items.length} note${items.length === 1 ? '' : 's'}`;
 
     if (items.length === 0) {
       historyEmpty.hidden = false;
@@ -539,10 +703,15 @@ async function refreshHistoryList() {
     }
 
     historyEmpty.hidden = true;
+    let cardIndex = 0;
     for (const item of items) {
       const card = document.createElement('div');
       card.className = 'history-card';
+      card.classList.toggle('is-current', item.id === state.currentHistoryId);
+      card.style.animationDelay = `${Math.min(cardIndex, 12) * 24}ms`;
+      cardIndex += 1;
       card.setAttribute('role', 'button');
+      card.setAttribute('aria-label', `Open note from ${formatHistoryDate(item.createdAt) || 'history'}`);
       card.tabIndex = 0;
 
       const img = document.createElement('img');
@@ -553,25 +722,38 @@ async function refreshHistoryList() {
 
       const meta = document.createElement('div');
       meta.className = 'history-meta';
-      meta.textContent = formatHistoryDate(item.createdAt) || `${item.strokeCount} strokes`;
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'history-time';
+      timeSpan.textContent = formatHistoryDate(item.createdAt) || 'Saved';
+      const strokesSpan = document.createElement('span');
+      strokesSpan.className = 'history-strokes';
+      const count = item.strokeCount ?? 0;
+      strokesSpan.textContent = `${count} ${count === 1 ? 'stroke' : 'strokes'}`;
+      meta.append(timeSpan, strokesSpan);
 
       const delBtn = document.createElement('button');
       delBtn.className = 'history-delete';
       delBtn.type = 'button';
       delBtn.title = 'Delete';
+      delBtn.setAttribute('aria-label', 'Delete note');
       delBtn.textContent = '×';
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         openConfirm({
           title: 'Delete note',
-          text: 'This note will be removed from history. This cannot be undone.',
+          text: 'This removes the note from history. You cannot undo this.',
           confirmLabel: 'Delete',
           onConfirm: async () => {
-            await fetch(`/api/history/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+            card.classList.add('is-deleting');
+            await Promise.all([
+              fetch(`/api/history/${encodeURIComponent(item.id)}`, { method: 'DELETE' }),
+              new Promise((r) => setTimeout(r, 180)),
+            ]);
             if (state.currentHistoryId === item.id) {
               state.currentHistoryId = null;
             }
             await refreshHistoryList();
+            sound.play('delete');
             showToast('Note deleted');
           },
         });
@@ -590,7 +772,7 @@ async function refreshHistoryList() {
           sendItemBtn.disabled = true;
           await sendHistoryToAgent(item.id);
         } catch (err) {
-          showToast(`Error: ${err.message}`);
+          showToast(`Error: ${err.message}`, 'error');
         } finally {
           sendItemBtn.disabled = false;
         }
@@ -611,8 +793,10 @@ async function refreshHistoryList() {
         state.currentHistoryId = item.id;
         redrawAllStrokes();
         updateActionButtons();
-        closeHistoryModal();
-        showToast('Note loaded · autosaved');
+        playPageWipe();
+        sound.play('load');
+        closeHistoryModal({ silent: true });
+        showToast('Note loaded · autosaving', 'success', { silent: true });
       };
 
       card.addEventListener('click', loadEntry);
@@ -624,22 +808,28 @@ async function refreshHistoryList() {
       });
 
       card.append(img, meta, delBtn, sendItemBtn);
+      if (item.id === state.currentHistoryId) {
+        const badge = document.createElement('span');
+        badge.className = 'history-current';
+        badge.textContent = 'Open';
+        card.append(badge);
+      }
       historyGrid.appendChild(card);
     }
   } catch (err) {
-    showToast(`History error: ${err.message}`);
+    showToast(`History error: ${err.message}`, 'error');
   }
 }
 
 async function openHistoryModal() {
-  historyModal.hidden = false;
+  openOverlay(historyModal);
   sizeHistoryGrid();
   await refreshHistoryList();
   sizeHistoryGrid();
 }
 
-function closeHistoryModal() {
-  historyModal.hidden = true;
+function closeHistoryModal(opts = {}) {
+  closeOverlay(historyModal, opts);
 }
 
 async function sendHistoryToAgent(id) {
@@ -648,10 +838,13 @@ async function sendHistoryToAgent(id) {
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Could not send to agent');
   }
+  sound.play('send');
   showToast(
     data.kind === 'app'
       ? `Prompt copied · opening ${data.agentLabel}`
       : `Sent to ${data.agentLabel}`,
+    'success',
+    { silent: true },
   );
   return data;
 }
@@ -674,7 +867,7 @@ function renderAgentList(agents, selectedId) {
 
     const stateLabel = document.createElement('span');
     stateLabel.className = 'agent-state';
-    stateLabel.textContent = agent.available ? (agent.kind === 'app' ? 'app' : 'terminal') : 'not installed';
+    stateLabel.textContent = agent.available ? (agent.kind === 'app' ? 'App' : 'Terminal') : 'Not installed';
 
     option.append(input, name, stateLabel);
     agentList.appendChild(option);
@@ -682,7 +875,7 @@ function renderAgentList(agents, selectedId) {
 }
 
 async function openSettingsModal() {
-  settingsModal.hidden = false;
+  openOverlay(settingsModal);
   try {
     const res = await fetch('/api/settings');
     if (!res.ok) throw new Error('Could not load settings');
@@ -696,12 +889,12 @@ async function openSettingsModal() {
     renderAgentList(agents, selectedId);
     promptInput.value = data.prompt || '';
   } catch (err) {
-    showToast(`Error: ${err.message}`);
+    showToast(`Error: ${err.message}`, 'error');
   }
 }
 
-function closeSettingsModal() {
-  settingsModal.hidden = true;
+function closeSettingsModal(opts = {}) {
+  closeOverlay(settingsModal, opts);
 }
 
 let confirmAction = null;
@@ -711,12 +904,12 @@ function openConfirm({ title, text, confirmLabel = 'Delete', onConfirm }) {
   confirmText.textContent = text;
   confirmDeleteBtn.textContent = confirmLabel;
   confirmAction = onConfirm;
-  confirmModal.hidden = false;
+  openOverlay(confirmModal);
 }
 
-function closeConfirm() {
-  confirmModal.hidden = true;
+function closeConfirm(opts = {}) {
   confirmAction = null;
+  closeOverlay(confirmModal, opts);
 }
 
 function applyFixPosition() {
@@ -773,6 +966,7 @@ function openFixWindow() {
     fixHint.hidden = false;
     applyFixPosition();
   }
+  updateEmptyHint();
   return true;
 }
 
@@ -805,7 +999,9 @@ function fixFixWindow() {
   fixState.wasTouching = false;
   fixState.lastTapTime = 0;
   clearPenHover();
-  showToast('F · Pinned · hover it with the mouse to close');
+  updateEmptyHint();
+  sound.play('pin');
+  showToast('Pinned · hover note to close', 'success', { silent: true });
 }
 
 function closeFixWindow() {
@@ -821,6 +1017,7 @@ function closeFixWindow() {
   fixWindow.classList.remove('is-moving', 'is-fixed');
   fixHint.hidden = false;
   clearPenHover();
+  updateEmptyHint();
 }
 
 fixCloseBtn.addEventListener('click', closeFixWindow);
@@ -874,7 +1071,12 @@ function enterCommandMode() {
   commandState.activeStroke = null;
   commandState.lastDrawnIndex = 0;
   redrawCommandStrokes();
+  commandBanner.classList.remove('is-drawing', 'is-counting');
   commandBanner.hidden = false;
+  void commandBanner.offsetWidth;
+  commandBanner.classList.add('is-counting');
+  updateEmptyHint();
+  sound.play('command');
 
   commandState.idleTimer = setTimeout(() => {
     exitCommandMode();
@@ -890,14 +1092,16 @@ function exitCommandMode() {
   commandState.activeStroke = null;
   commandState.lastDrawnIndex = 0;
   redrawCommandStrokes();
+  commandBanner.classList.remove('is-counting', 'is-drawing');
   commandBanner.hidden = true;
+  updateEmptyHint();
 }
 
 async function executeCommandLetter(letter) {
   if (letter === 'N') {
-    closeHistoryModal();
+    closeHistoryModal({ silent: true });
     clearPage();
-    showToast('N · New page');
+    showToast('New page');
     return;
   }
 
@@ -916,27 +1120,29 @@ async function executeCommandLetter(letter) {
   }
 
   if (letter === 'S') {
-    closeHistoryModal();
+    closeHistoryModal({ silent: true });
     if (state.strokes.length === 0) {
-      showToast('S · Empty page');
+      showToast('Empty page');
       return;
     }
     try {
       await saveCurrentToHistory();
-      clearPage();
-      showToast('S · Saved and new page');
+      clearPage({ silent: true });
+      sound.play('save');
+      flashSaved();
+      showToast('Saved · new page', 'success', { silent: true });
     } catch (err) {
-      showToast(`Error: ${err.message}`);
+      showToast(`Error: ${err.message}`, 'error');
     }
     return;
   }
 
   if (letter === 'F') {
-    closeHistoryModal();
+    closeHistoryModal({ silent: true });
     if (openFixWindow()) {
-      showToast('F · Move the window and tap twice to pin it');
+      showToast('Move window · tap twice to pin');
     } else {
-      showToast('F · Empty page');
+      showToast('Empty page');
     }
     return;
   }
@@ -986,6 +1192,8 @@ function handleCommandPenEvent(ev) {
   if (isDrawing) {
     clearTimeout(commandState.idleTimer);
     clearTimeout(commandState.submitTimer);
+    commandBanner.classList.add('is-drawing');
+    commandBanner.classList.remove('is-counting');
 
     if (!commandState.activeStroke) {
       commandState.activeStroke = {
@@ -1099,8 +1307,10 @@ let mouseBarTimer = null;
 function showBarForMouse() {
   clearTimeout(mouseBarTimer);
   pillBar.classList.add('is-mouse-visible');
+  document.body.classList.add('is-mouse-active');
   mouseBarTimer = setTimeout(() => {
     pillBar.classList.remove('is-mouse-visible');
+    document.body.classList.remove('is-mouse-active');
   }, 2200);
 }
 
@@ -1108,6 +1318,7 @@ function hideBarForPen() {
   clearTimeout(mouseBarTimer);
   pillBar.classList.remove('is-mouse-visible');
   pillBar.classList.remove('is-pen-open');
+  document.body.classList.remove('is-mouse-active');
 }
 
 window.addEventListener('mousemove', showBarForMouse, { passive: true });
@@ -1115,6 +1326,7 @@ window.addEventListener('mouseenter', showBarForMouse);
 window.addEventListener('mouseleave', () => {
   clearTimeout(mouseBarTimer);
   pillBar.classList.remove('is-mouse-visible');
+  document.body.classList.remove('is-mouse-active');
 });
 
 function handleUiTouchEvent(ev, { modalOpen }) {
@@ -1211,6 +1423,7 @@ function handlePenEvent(ev) {
   // El boli se está moviendo: el minibar desaparece hasta que se use el ratón.
   clearTimeout(mouseBarTimer);
   pillBar.classList.remove('is-mouse-visible');
+  document.body.classList.remove('is-mouse-active');
 
   if (!state.activeStroke && !ev.touching) {
     if (ev.y >= 0.84) {
@@ -1277,16 +1490,37 @@ function openConnectModal(errorMessage = null) {
     modalError.hidden = true;
     modalError.textContent = '';
   }
-  connectModal.hidden = false;
+  openOverlay(connectModal);
+  if (errorMessage) {
+    const card = connectModal.querySelector('.modal-card');
+    card.classList.remove('is-shaking');
+    void card.offsetWidth;
+    card.classList.add('is-shaking');
+  }
   notifyHud('focusForInput');
   setTimeout(() => passwordInput.focus(), 40);
 }
 
-function closeConnectModal() {
-  connectModal.hidden = true;
+function closeConnectModal(opts = {}) {
+  closeOverlay(connectModal, opts);
+}
+
+connectModal.querySelector('.modal-card')?.addEventListener('animationend', (event) => {
+  if (event.animationName === 'shake') {
+    event.currentTarget.classList.remove('is-shaking');
+  }
+});
+
+function updateConnectionChip(status) {
+  const visible = status === 'disconnected' || status === 'error';
+  connectionChip.hidden = !visible;
+  if (!visible) return;
+  connectionChip.dataset.status = status;
+  connectionText.textContent = status === 'error' ? 'Connection failed' : 'reMarkable not connected';
 }
 
 function applyStatus(msg) {
+  const previousStatus = state.connectionStatus;
   state.connectionStatus = msg.status || 'disconnected';
   if (msg.host) hostInput.value = msg.host;
   if (msg.username) userInput.value = msg.username;
@@ -1298,22 +1532,37 @@ function applyStatus(msg) {
   );
 
   if (state.connectionStatus === 'connected') {
-    statusBtn.title = `Connected (${msg.deviceInfo?.deviceName || 'reMarkable'}) · Click to disconnect`;
+    statusBtn.dataset.label = 'Connected';
+    statusBtn.setAttribute(
+      'aria-label',
+      `Connected (${msg.deviceInfo?.deviceName || 'reMarkable'}), click to disconnect`,
+    );
     submitConnectBtn.disabled = false;
     submitConnectBtn.textContent = 'Connect';
     state.userDismissedModal = false;
-    closeConnectModal();
+    closeConnectModal({ silent: true });
+    if (previousStatus !== 'connected') {
+      statusDot.classList.remove('is-just-connected');
+      void statusDot.offsetWidth;
+      statusDot.classList.add('is-just-connected');
+      setTimeout(() => statusDot.classList.remove('is-just-connected'), 720);
+      sound.play('connect');
+      showToast(`Connected to ${msg.deviceInfo?.deviceName || 'reMarkable'}`, 'success', { silent: true });
+    }
   } else if (state.connectionStatus === 'connecting') {
-    statusBtn.title = `Connecting to ${msg.host || '10.11.99.1'}…`;
+    statusBtn.dataset.label = 'Connecting…';
+    statusBtn.setAttribute('aria-label', `Connecting to ${msg.host || '10.11.99.1'}`);
     submitConnectBtn.disabled = true;
     submitConnectBtn.textContent = 'Connecting…';
   } else if (state.connectionStatus === 'error') {
-    statusBtn.title = msg.error || 'Connection error';
+    statusBtn.dataset.label = 'Reconnect';
+    statusBtn.setAttribute('aria-label', msg.error || 'Connection error, click to reconnect');
     submitConnectBtn.disabled = false;
     submitConnectBtn.textContent = 'Connect';
     openConnectModal(msg.error || 'Could not connect');
   } else {
-    statusBtn.title = 'Disconnected · Click to connect';
+    statusBtn.dataset.label = 'Connect';
+    statusBtn.setAttribute('aria-label', 'Disconnected, click to connect');
     submitConnectBtn.disabled = false;
     submitConnectBtn.textContent = 'Connect';
     if (!state.hasSeenInitialStatus && !state.userDismissedModal) {
@@ -1326,6 +1575,8 @@ function applyStatus(msg) {
     }
   }
 
+  submitConnectBtn.classList.toggle('is-busy', state.connectionStatus === 'connecting');
+  updateConnectionChip(state.connectionStatus);
   state.hasSeenInitialStatus = true;
 }
 
@@ -1370,9 +1621,10 @@ function undo() {
   redrawAllStrokes();
   updateActionButtons();
   scheduleHistoryAutosave();
+  sound.play('undo');
 }
 
-function clearPage() {
+function clearPage({ silent = false } = {}) {
   if (state.activeStroke) {
     finalizeActiveStroke({ skipTripleTap: true });
   }
@@ -1387,26 +1639,37 @@ function clearPage() {
   state.currentHistoryId = null;
   redrawAllStrokes();
   updateActionButtons();
+  if (!silent) sound.play('clear');
+  playPageWipe();
 }
 
 undoBtn.addEventListener('click', undo);
-clearBtn.addEventListener('click', clearPage);
+clearBtn.addEventListener('click', () => clearPage());
 
 hideBtn.addEventListener('click', () => {
   notifyHud('minimize');
 });
 
-saveHistoryBtn.addEventListener('click', async () => {
+async function savePageToHistory(triggerButton = saveHistoryBtn) {
   try {
-    saveHistoryBtn.disabled = true;
+    triggerButton.disabled = true;
     const res = await saveCurrentToHistory();
-    showToast(res.empty ? 'Empty page' : 'Saved to history');
+    if (res.empty) {
+      showToast('Empty page');
+      return;
+    }
+    pulseButton(triggerButton);
+    flashSaved();
+    sound.play('save');
+    showToast('Saved to history', 'success', { silent: true });
   } catch (err) {
-    showToast(`Error: ${err.message}`);
+    showToast(`Error: ${err.message}`, 'error');
   } finally {
-    saveHistoryBtn.disabled = false;
+    triggerButton.disabled = false;
   }
-});
+}
+
+saveHistoryBtn.addEventListener('click', () => savePageToHistory(saveHistoryBtn));
 
 historyBtn.addEventListener('click', () => {
   if (historyModal.hidden) {
@@ -1416,7 +1679,11 @@ historyBtn.addEventListener('click', () => {
   }
 });
 
-closeHistoryBtn.addEventListener('click', closeHistoryModal);
+closeHistoryBtn.addEventListener('click', () => closeHistoryModal());
+
+historyModal.addEventListener('click', (e) => {
+  if (e.target === historyModal) closeHistoryModal();
+});
 
 sendBtn.addEventListener('click', async () => {
   try {
@@ -1427,8 +1694,9 @@ sendBtn.addEventListener('click', async () => {
       return;
     }
     await sendHistoryToAgent(res.item.id);
+    pulseButton(sendBtn);
   } catch (err) {
-    showToast(`Error: ${err.message}`);
+    showToast(`Error: ${err.message}`, 'error');
   } finally {
     sendBtn.disabled = false;
   }
@@ -1442,7 +1710,11 @@ settingsBtn.addEventListener('click', () => {
   }
 });
 
-closeSettingsBtn.addEventListener('click', closeSettingsModal);
+closeSettingsBtn.addEventListener('click', () => closeSettingsModal());
+
+settingsModal.addEventListener('click', (e) => {
+  if (e.target === settingsModal) closeSettingsModal();
+});
 
 settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1462,25 +1734,29 @@ settingsForm.addEventListener('submit', async (e) => {
     if (!res.ok || !data.ok) {
       throw new Error(data.error || 'Could not save settings');
     }
-    closeSettingsModal();
-    showToast('Settings saved');
+    closeSettingsModal({ silent: true });
+    pulseButton(saveSettingsBtn);
+    showToast('Settings saved', 'success');
   } catch (err) {
-    showToast(`Error: ${err.message}`);
+    showToast(`Error: ${err.message}`, 'error');
   } finally {
     saveSettingsBtn.disabled = false;
   }
 });
 
-confirmCloseBtn.addEventListener('click', closeConfirm);
-confirmCancelBtn.addEventListener('click', closeConfirm);
+confirmCloseBtn.addEventListener('click', () => closeConfirm());
+confirmCancelBtn.addEventListener('click', () => closeConfirm());
+confirmModal.addEventListener('click', (e) => {
+  if (e.target === confirmModal) closeConfirm();
+});
 confirmDeleteBtn.addEventListener('click', async () => {
   const action = confirmAction;
-  closeConfirm();
+  closeConfirm({ silent: true });
   if (!action) return;
   try {
     await action();
   } catch (err) {
-    showToast(`Error: ${err.message}`);
+    showToast(`Error: ${err.message}`, 'error');
   }
 });
 
@@ -1500,10 +1776,81 @@ closeModalBtn.addEventListener('click', () => {
   closeConnectModal();
 });
 
+connectModal.addEventListener('click', (e) => {
+  if (e.target === connectModal) {
+    state.userDismissedModal = true;
+    closeConnectModal();
+  }
+});
+
 connectForm.addEventListener('submit', (e) => {
   e.preventDefault();
   saveRememberedCredentials();
   sendConnect(hostInput.value.trim(), userInput.value.trim(), passwordInput.value);
+});
+
+passwordToggle.addEventListener('click', () => {
+  const showing = passwordInput.type === 'text';
+  passwordInput.type = showing ? 'password' : 'text';
+  passwordToggle.textContent = showing ? 'Show' : 'Hide';
+  passwordToggle.setAttribute('aria-pressed', String(!showing));
+  passwordInput.focus();
+});
+
+function updateSoundButton() {
+  const muted = sound.muted;
+  soundBtn.classList.toggle('is-muted', muted);
+  soundBtn.setAttribute('aria-pressed', String(!muted));
+  soundBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
+  soundBtn.dataset.label = muted ? 'Muted' : 'Sound';
+}
+
+soundBtn.addEventListener('click', () => {
+  const wasMuted = sound.muted;
+  sound.setMuted(!wasMuted);
+  updateSoundButton();
+  if (wasMuted) sound.play('tap');
+});
+
+updateSoundButton();
+
+connectionChipBtn.addEventListener('click', () => {
+  state.userDismissedModal = false;
+  openConnectModal();
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (isTypingTarget(document.activeElement)) return;
+  const key = event.key.toLowerCase();
+
+  if (key === 'h') {
+    if (!confirmModal.hidden || !settingsModal.hidden || !connectModal.hidden) return;
+    event.preventDefault();
+    if (historyModal.hidden) {
+      openHistoryModal();
+    } else {
+      closeHistoryModal();
+    }
+    return;
+  }
+
+  if (isModalOpen()) return;
+  if (fixState.active) return;
+
+  if (key === 'n') {
+    event.preventDefault();
+    const hadStrokes = state.strokes.length > 0 || state.activeStroke !== null;
+    if (!hadStrokes) sound.play('tap');
+    clearPage();
+    showToast(hadStrokes ? 'New page' : 'Page already empty');
+  } else if (key === 's') {
+    event.preventDefault();
+    savePageToHistory(saveHistoryBtn);
+  } else if (key === 'm') {
+    event.preventDefault();
+    notifyHud('minimize');
+  }
 });
 
 window.addEventListener('keydown', (e) => {
