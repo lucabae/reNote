@@ -1,21 +1,31 @@
 /**
- * Detects 3 strictly dot-like pen taps in the same spot to enter Command Mode.
- * A tap must be a dot: short in time, tiny in bounds, and with almost no path
- * length, so fast handwriting (letters, accents, ticks) never counts as a tap.
+ * Detects 3 quick pen taps inside one small area to enter Command Mode.
+ * Each tap must be a dot or a very short straight line, so handwriting strokes
+ * and curved marks do not count as taps.
  */
 export class TripleTapDetector {
   constructor({
     maxTapDurationMs = 320,
-    maxTapDiagonal = 0.028,
-    maxTapPath = 0.05,
+    maxTapDotDiagonal = 0.0045,
+    maxTapDotPath = 0.012,
+    maxTapDiagonal = 0.018,
+    maxTapPath = 0.022,
+    maxTapLinePathRatio = 1.2,
+    maxTapLineDeviation = 0.0015,
     maxGapMs = 500,
-    maxClusterDistance = 0.07,
+    maxClusterWidth = 0.045,
+    maxClusterHeight = 0.045,
   } = {}) {
     this.maxTapDurationMs = maxTapDurationMs;
+    this.maxTapDotDiagonal = maxTapDotDiagonal;
+    this.maxTapDotPath = maxTapDotPath;
     this.maxTapDiagonal = maxTapDiagonal;
     this.maxTapPath = maxTapPath;
+    this.maxTapLinePathRatio = maxTapLinePathRatio;
+    this.maxTapLineDeviation = maxTapLineDeviation;
     this.maxGapMs = maxGapMs;
-    this.maxClusterDistance = maxClusterDistance;
+    this.maxClusterWidth = maxClusterWidth;
+    this.maxClusterHeight = maxClusterHeight;
     this.recentTaps = [];
   }
 
@@ -38,6 +48,10 @@ export class TripleTapDetector {
 
     const diag = Math.hypot(maxX - minX, maxY - minY);
     return {
+      minX,
+      maxX,
+      minY,
+      maxY,
       cx: (minX + maxX) / 2,
       cy: (minY + maxY) / 2,
       diag,
@@ -52,6 +66,32 @@ export class TripleTapDetector {
     return total;
   }
 
+  #isShortStraightLine(points, pathLength) {
+    const first = points[0];
+    const last = points[points.length - 1];
+    const dx = last.x - first.x;
+    const dy = last.y - first.y;
+    const chord = Math.hypot(dx, dy);
+    if (chord === 0 || pathLength / chord > this.maxTapLinePathRatio) return false;
+
+    for (const pt of points) {
+      const projection = Math.max(0, Math.min(1, ((pt.x - first.x) * dx + (pt.y - first.y) * dy) / (chord * chord)));
+      const nearestX = first.x + projection * dx;
+      const nearestY = first.y + projection * dy;
+      if (Math.hypot(pt.x - nearestX, pt.y - nearestY) > this.maxTapLineDeviation) return false;
+    }
+
+    return true;
+  }
+
+  #fitsCluster(taps) {
+    const minX = Math.min(...taps.map((tap) => tap.minX));
+    const maxX = Math.max(...taps.map((tap) => tap.maxX));
+    const minY = Math.min(...taps.map((tap) => tap.minY));
+    const maxY = Math.max(...taps.map((tap) => tap.maxY));
+    return maxX - minX <= this.maxClusterWidth && maxY - minY <= this.maxClusterHeight;
+  }
+
   isTapStroke(stroke) {
     if (!stroke || stroke.tool !== 'pen') return false;
     const pts = stroke.points;
@@ -64,7 +104,11 @@ export class TripleTapDetector {
     const { diag } = this.#getBounds(pts);
     if (diag > this.maxTapDiagonal) return false;
 
-    return this.#getPathLength(pts) <= this.maxTapPath;
+    const pathLength = this.#getPathLength(pts);
+    if (diag <= this.maxTapDotDiagonal) return pathLength <= this.maxTapDotPath;
+    if (pathLength > this.maxTapPath) return false;
+
+    return this.#isShortStraightLine(pts, pathLength);
   }
 
   recordStroke(stroke) {
@@ -73,21 +117,18 @@ export class TripleTapDetector {
       return { triggered: false };
     }
 
-    const { cx, cy } = this.#getBounds(stroke.points);
+    const bounds = this.#getBounds(stroke.points);
     const tap = {
-      cx,
-      cy,
+      ...bounds,
       startTime: stroke.startTime ?? 0,
       endTime: stroke.endTime ?? stroke.startTime ?? 0,
     };
 
     if (this.recentTaps.length > 0) {
       const prev = this.recentTaps[this.recentTaps.length - 1];
-      const anchor = this.recentTaps[0];
       const gap = tap.startTime - prev.endTime;
-      const dist = Math.hypot(tap.cx - anchor.cx, tap.cy - anchor.cy);
 
-      if (gap > this.maxGapMs || gap < -50 || dist > this.maxClusterDistance) {
+      if (gap > this.maxGapMs || gap < -50 || !this.#fitsCluster([...this.recentTaps, tap])) {
         this.recentTaps = [tap];
         return { triggered: false };
       }
