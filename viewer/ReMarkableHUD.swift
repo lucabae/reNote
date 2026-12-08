@@ -144,26 +144,69 @@ final class DragStripView: NSView {
 }
 
 final class NoteCardView: NSView {
+    static let inset: CGFloat = 4
+    static let cornerRadius: CGFloat = 16
+    static let closeSize: CGFloat = 24
+
     var image: NSImage?
     var showHint = true
+    var onClose: (() -> Void)?
+    var showsClose = false {
+        didSet {
+            guard showsClose != oldValue else { return }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    var cardRect: NSRect { bounds.insetBy(dx: Self.inset, dy: Self.inset) }
+
+    var closeRect: NSRect {
+        NSRect(
+            x: cardRect.maxX - Self.closeSize - 8,
+            y: cardRect.maxY - Self.closeSize - 8,
+            width: Self.closeSize,
+            height: Self.closeSize
+        )
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let card = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        let card = NSBezierPath(
+            roundedRect: cardRect,
+            xRadius: Self.cornerRadius,
+            yRadius: Self.cornerRadius
+        )
         NSColor(calibratedRed: 0.984, green: 0.98, blue: 0.969, alpha: 1).setFill()
         card.fill()
 
         if let image {
-            image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.saveGraphicsState()
+            card.addClip()
+            image.draw(
+                in: cardRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1,
+                respectFlipped: true,
+                hints: nil
+            )
+            NSGraphicsContext.restoreGraphicsState()
         }
 
-        NSColor(calibratedWhite: 0.1, alpha: 0.18).setStroke()
+        NSColor(calibratedWhite: 0.1, alpha: 0.16).setStroke()
         card.lineWidth = 1
         card.stroke()
 
-        guard showHint else { return }
+        if showHint {
+            drawHint()
+        }
+        if showsClose {
+            drawClose()
+        }
+    }
 
-        let text = "Click two times to fix"
+    private func drawHint() {
+        let text = "Tap twice to pin"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -172,8 +215,8 @@ final class NoteCardView: NSView {
         let pillWidth = textSize.width + 20
         let pillHeight = textSize.height + 10
         let pillRect = NSRect(
-            x: (bounds.width - pillWidth) / 2,
-            y: bounds.height - pillHeight - 10,
+            x: cardRect.midX - pillWidth / 2,
+            y: cardRect.maxY - pillHeight - 10,
             width: pillWidth,
             height: pillHeight
         )
@@ -185,16 +228,59 @@ final class NoteCardView: NSView {
             withAttributes: attrs
         )
     }
+
+    private func drawClose() {
+        let rect = closeRect
+        NSColor(calibratedWhite: 0.08, alpha: 0.78).setFill()
+        NSBezierPath(ovalIn: rect).fill()
+
+        let cross = rect.insetBy(dx: 8, dy: 8)
+        let path = NSBezierPath()
+        path.lineWidth = 1.9
+        path.lineCapStyle = .round
+        path.move(to: NSPoint(x: cross.minX, y: cross.minY))
+        path.line(to: NSPoint(x: cross.maxX, y: cross.maxY))
+        path.move(to: NSPoint(x: cross.minX, y: cross.maxY))
+        path.line(to: NSPoint(x: cross.maxX, y: cross.minY))
+        NSColor.white.setStroke()
+        path.stroke()
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if showsClose {
+            addCursorRect(closeRect, cursor: .pointingHand)
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard showsClose else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if closeRect.contains(point) {
+            onClose?()
+        }
+    }
 }
 
 @MainActor
 final class NoteWindow {
     private let panel: NSPanel
     private let card: NoteCardView
+    private(set) var isPinned = false
+    var onClose: (() -> Void)?
+
+    private var targetOrigin: NSPoint?
+    private var motionTimer: Timer?
+    private var isHovered = false
+
+    var frame: NSRect { panel.frame }
 
     init(image: NSImage, size: NSSize) {
         card = NoteCardView(frame: NSRect(origin: .zero, size: size))
         card.image = image
+
         panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -208,6 +294,12 @@ final class NoteWindow {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = card
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+
+        card.onClose = { [weak self] in
+            self?.onClose?()
+        }
 
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -217,23 +309,103 @@ final class NoteWindow {
         panel.orderFrontRegardless()
     }
 
+    deinit {
+        motionTimer?.invalidate()
+    }
+
+    /// Receives normalized pen deltas (0...1 across the tablet).
+    /// The window eases towards the target so bursts of events look smooth.
     func move(by dx: CGFloat, dy: CGFloat) {
-        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? panel.frame
-        var origin = panel.frame.origin
-        origin.x += dx
-        origin.y -= dy
-        origin.x = min(max(visible.minX, origin.x), max(visible.minX, visible.maxX - panel.frame.width))
-        origin.y = min(max(visible.minY, origin.y), max(visible.minY, visible.maxY - panel.frame.height))
-        panel.setFrameOrigin(origin)
+        guard !isPinned else { return }
+
+        let usable = Self.usableBounds()
+        let gainX = usable.width * 1.3
+        let gainY = usable.height * 1.3
+
+        var target = targetOrigin ?? panel.frame.origin
+        target.x += dx * gainX
+        target.y -= dy * gainY
+
+        let maxX = max(usable.minX, usable.maxX - panel.frame.width)
+        let maxY = max(usable.minY, usable.maxY - panel.frame.height)
+        target.x = min(max(usable.minX, target.x), maxX)
+        target.y = min(max(usable.minY, target.y), maxY)
+
+        targetOrigin = target
+        startMotionTimer()
+    }
+
+    private static func usableBounds() -> NSRect {
+        let frames = NSScreen.screens.map(\.visibleFrame)
+        guard let first = frames.first else {
+            return NSRect(x: 0, y: 0, width: 1440, height: 900)
+        }
+        return frames.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    private func startMotionTimer() {
+        guard motionTimer == nil else { return }
+        let timer = Timer(
+            timeInterval: 1.0 / 120.0,
+            target: self,
+            selector: #selector(stepMotion),
+            userInfo: nil,
+            repeats: true
+        )
+        RunLoop.main.add(timer, forMode: .common)
+        motionTimer = timer
+    }
+
+    private func stopMotion() {
+        motionTimer?.invalidate()
+        motionTimer = nil
+    }
+
+    @objc private func stepMotion() {
+        guard let target = targetOrigin else {
+            stopMotion()
+            return
+        }
+
+        let current = panel.frame.origin
+        let nextX = current.x + (target.x - current.x) * 0.55
+        let nextY = current.y + (target.y - current.y) * 0.55
+
+        if abs(target.x - nextX) < 0.5 && abs(target.y - nextY) < 0.5 {
+            panel.setFrameOrigin(target)
+            targetOrigin = nil
+            stopMotion()
+        } else {
+            panel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
+        }
     }
 
     func pin() {
+        guard !isPinned else { return }
+        isPinned = true
+        targetOrigin = nil
+        stopMotion()
         card.showHint = false
         card.needsDisplay = true
     }
 
+    /// Called periodically while pinned: only shows the close button (and accepts
+    /// mouse events) while the mouse cursor is over the window.
+    func setHover(_ inside: Bool) {
+        guard isPinned, inside != isHovered else { return }
+        isHovered = inside
+        panel.ignoresMouseEvents = !inside
+        card.showsClose = inside
+        if inside {
+            panel.orderFrontRegardless()
+        }
+    }
+
     func close() {
+        stopMotion()
+        targetOrigin = nil
+        card.showsClose = false
+        panel.ignoresMouseEvents = true
         panel.orderOut(nil)
     }
 }
@@ -243,7 +415,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var panel: FloatingPanel!
     private var webView: WKWebView!
     private var statusItem: NSStatusItem!
-    private var noteWindow: NoteWindow?
+    private var previewNote: NoteWindow?
+    private var pinnedNotes: [NoteWindow] = []
+    private var hoverTimer: Timer?
     private let targetURL: URL
 
     init(url: URL) {
@@ -260,6 +434,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         webView.load(URLRequest(url: targetURL))
         panel.orderFrontRegardless()
+        // Ordering the window front lets macOS (or Stage Manager) re-place it,
+        // so dock it after the window is actually on screen.
+        positionDocked()
+    }
+
+    /// Right edge of the active screen, vertically centred.
+    private func positionDocked() {
+        let size = panel.frame.size
+        panel.setFrame(rightEdgeFrame(width: size.width, height: size.height), display: true)
     }
 
     private func setupMenuBarItem() {
@@ -274,21 +457,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         let menu = NSMenu()
-        let toggleItem = NSMenuItem(title: "Mostrar / Ocultar", action: #selector(togglePanel), keyEquivalent: "")
+        let toggleItem = NSMenuItem(title: "Show / Hide", action: #selector(togglePanel), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        let snapItem = NSMenuItem(title: "Colocar a la derecha", action: #selector(snapRightAction), keyEquivalent: "")
+        let snapItem = NSMenuItem(title: "Snap to right", action: #selector(snapRightAction), keyEquivalent: "")
         snapItem.target = self
         menu.addItem(snapItem)
 
-        let reloadItem = NSMenuItem(title: "Recargar", action: #selector(reloadAction), keyEquivalent: "r")
+        let reloadItem = NSMenuItem(title: "Reload", action: #selector(reloadAction), keyEquivalent: "r")
         reloadItem.target = self
         menu.addItem(reloadItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Salir", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -358,8 +541,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         ])
     }
 
+    /// The screen the mouse pointer is on, so multi-display setups open on the
+    /// display the user is actually looking at.
+    private func activeScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(mouse) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
     private func rightEdgeFrame(width: CGFloat, height: CGFloat) -> NSRect {
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        let screen = activeScreen()
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let x = vf.maxX - width - 16
         let y = vf.midY - (height / 2)
@@ -393,10 +585,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func wakeWindow() {
+        let wasHidden = !panel.isVisible
         if panel.isMiniaturized {
             panel.deminiaturize(nil)
         }
         panel.orderFrontRegardless()
+        // Re-ordering a hidden window lets the OS re-place it (Stage Manager,
+        // display changes), so restore the docked position only in that case.
+        if wasHidden {
+            positionDocked()
+        }
     }
 
     func hideWindow() {
@@ -472,21 +670,132 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 height = maxHeight
                 width = height * (sourceWidth / sourceHeight)
             }
-            noteWindow?.close()
-            noteWindow = NoteWindow(image: image, size: NSSize(width: width, height: height))
+            previewNote?.close()
+            previewNote = nil
+            let note = NoteWindow(image: image, size: NSSize(width: width, height: height))
+            note.onClose = { [weak self, weak note] in
+                guard let self, let note else { return }
+                self.dismiss(note)
+            }
+            previewNote = note
         case "fixMove":
             let dx = (body["dx"] as? NSNumber)?.doubleValue ?? 0
             let dy = (body["dy"] as? NSNumber)?.doubleValue ?? 0
-            noteWindow?.move(by: dx, dy: dy)
+            previewNote?.move(by: dx, dy: dy)
         case "fixPin":
-            noteWindow?.pin()
+            guard let note = previewNote else { break }
+            previewNote = nil
+            note.pin()
+            pinnedNotes.append(note)
+            startHoverMonitor()
         case "fixClose":
-            noteWindow?.close()
-            noteWindow = nil
+            previewNote?.close()
+            previewNote = nil
         default:
             break
         }
     }
+
+    private func dismiss(_ note: NoteWindow) {
+        note.close()
+        if previewNote === note {
+            previewNote = nil
+        }
+        pinnedNotes.removeAll { $0 === note }
+        if pinnedNotes.isEmpty {
+            stopHoverMonitor()
+        }
+    }
+
+    private func startHoverMonitor() {
+        guard hoverTimer == nil else { return }
+        let timer = Timer(
+            timeInterval: 0.12,
+            target: self,
+            selector: #selector(updateNoteHover),
+            userInfo: nil,
+            repeats: true
+        )
+        RunLoop.main.add(timer, forMode: .common)
+        hoverTimer = timer
+    }
+
+    private func stopHoverMonitor() {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+    }
+
+    @objc private func updateNoteHover() {
+        guard !pinnedNotes.isEmpty else {
+            stopHoverMonitor()
+            return
+        }
+        let mouse = NSEvent.mouseLocation
+        for note in pinnedNotes {
+            note.setHover(note.frame.contains(mouse))
+        }
+    }
+}
+
+@MainActor func sampleNoteImage(size: NSSize) -> NSImage {
+    let image = NSImage(size: size)
+    image.lockFocus()
+    NSColor(calibratedRed: 0.984, green: 0.98, blue: 0.969, alpha: 1).setFill()
+    NSRect(origin: .zero, size: size).fill()
+    let ink = NSBezierPath()
+    ink.lineWidth = 3
+    ink.lineCapStyle = .round
+    ink.move(to: NSPoint(x: 40, y: size.height - 90))
+    ink.curve(
+        to: NSPoint(x: size.width - 40, y: size.height - 160),
+        controlPoint1: NSPoint(x: 120, y: size.height - 20),
+        controlPoint2: NSPoint(x: 200, y: size.height - 230)
+    )
+    NSColor.black.setStroke()
+    ink.stroke()
+    ("pinned note" as NSString).draw(
+        at: NSPoint(x: 40, y: 40),
+        withAttributes: [
+            .font: NSFont.systemFont(ofSize: 18),
+            .foregroundColor: NSColor.darkGray,
+        ]
+    )
+    image.unlockFocus()
+    return image
+}
+
+/// Debug helper: `ReMarkableHUD --render-card out.png` renders a pinned note
+/// card offscreen so the rounded corners and close button can be checked.
+@MainActor func renderNoteCardPreview(to path: String) {
+    let size = NSSize(width: 340, height: 447)
+    let card = NoteCardView(frame: NSRect(origin: .zero, size: size))
+    card.image = sampleNoteImage(size: size)
+    card.showHint = true
+    card.showsClose = true
+
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(size.width),
+        pixelsHigh: Int(size.height),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else { return }
+
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor(calibratedWhite: 0.55, alpha: 1).setFill()
+    NSRect(origin: .zero, size: size).fill()
+    card.draw(card.bounds)
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard let data = rep.representation(using: .png, properties: [:]) else { return }
+    try? data.write(to: URL(fileURLWithPath: path))
+    print("wrote \(path)")
 }
 
 private func imageFromDataUrl(_ value: String) -> NSImage? {
@@ -498,6 +807,14 @@ private func imageFromDataUrl(_ value: String) -> NSImage? {
 
 if CommandLine.arguments.contains("--test-vision") {
     runVisionSelfTest()
+    exit(0)
+}
+
+if let flagIndex = CommandLine.arguments.firstIndex(of: "--render-card") {
+    let path = CommandLine.arguments.dropFirst(flagIndex + 1).first ?? "/tmp/remarkable-note-card.png"
+    MainActor.assumeIsolated {
+        renderNoteCardPreview(to: path)
+    }
     exit(0)
 }
 

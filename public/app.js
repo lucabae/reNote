@@ -91,7 +91,6 @@ const commandState = {
 
 const fixState = {
   active: false,
-  moving: false,
   native: false,
   x: 0,
   y: 0,
@@ -155,7 +154,7 @@ if (rememberedCredentials) {
 
 function sendConnect(host, username, password) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    openConnectModal('Sin conexión con el servidor local');
+    openConnectModal('No connection to the local server');
     return false;
   }
   modalError.hidden = true;
@@ -470,7 +469,7 @@ async function saveCurrentToHistory({ asNew = false } = {}) {
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'No se pudo guardar en historial');
+    throw new Error(data.error || 'Could not save to history');
   }
   state.currentHistoryId = data.item?.id || targetId || null;
   return { saved: true, item: data.item };
@@ -501,10 +500,10 @@ function queueHistoryAutosave() {
           strokes: state.strokes,
         }),
       });
-      if (!res.ok) throw new Error('No se pudo autoguardar');
+      if (!res.ok) throw new Error('Could not autosave');
     })
     .catch((err) => {
-      showToast(`Error al guardar: ${err.message}`);
+      showToast(`Save error: ${err.message}`);
     });
 }
 
@@ -524,18 +523,7 @@ function formatHistoryDate(iso) {
 }
 
 function sizeHistoryGrid() {
-  if (historyModal.hidden) return;
-  const availW = historyGrid.clientWidth;
-  const availH = historyGrid.clientHeight - 28;
-  if (availW <= 0 || availH <= 0) return;
-
-  const gap = 8;
-  const metaH = 22;
-  const widthFromColumns = (availW - gap) / 2;
-  const widthFromRows = ((availH - gap) / 2 - metaH) * (3 / 4);
-  const cardW = Math.max(64, Math.floor(Math.min(widthFromColumns, widthFromRows)));
-
-  historyGrid.style.gridTemplateColumns = `repeat(2, ${cardW}px)`;
+  // El CSS usa auto-fill con miniaturas pequeñas; no fijamos columnas por JS.
 }
 
 async function refreshHistoryList() {
@@ -560,31 +548,31 @@ async function refreshHistoryList() {
       const img = document.createElement('img');
       img.className = 'history-thumb';
       img.src = `${item.imageUrl}?v=${Date.now()}`;
-      img.alt = 'Nota guardada';
+      img.alt = 'Saved note';
       img.loading = 'lazy';
 
       const meta = document.createElement('div');
       meta.className = 'history-meta';
-      meta.textContent = formatHistoryDate(item.createdAt) || `${item.strokeCount} trazos`;
+      meta.textContent = formatHistoryDate(item.createdAt) || `${item.strokeCount} strokes`;
 
       const delBtn = document.createElement('button');
       delBtn.className = 'history-delete';
       delBtn.type = 'button';
-      delBtn.title = 'Eliminar';
+      delBtn.title = 'Delete';
       delBtn.textContent = '×';
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         openConfirm({
-          title: 'Borrar nota',
-          text: 'Se eliminará esta nota del historial. No se puede deshacer.',
-          confirmLabel: 'Borrar',
+          title: 'Delete note',
+          text: 'This note will be removed from history. This cannot be undone.',
+          confirmLabel: 'Delete',
           onConfirm: async () => {
             await fetch(`/api/history/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
             if (state.currentHistoryId === item.id) {
               state.currentHistoryId = null;
             }
             await refreshHistoryList();
-            showToast('Nota borrada');
+            showToast('Note deleted');
           },
         });
       });
@@ -592,8 +580,8 @@ async function refreshHistoryList() {
       const sendItemBtn = document.createElement('button');
       sendItemBtn.className = 'history-send';
       sendItemBtn.type = 'button';
-      sendItemBtn.title = 'Enviar a agente';
-      sendItemBtn.setAttribute('aria-label', 'Enviar a agente');
+      sendItemBtn.title = 'Send to agent';
+      sendItemBtn.setAttribute('aria-label', 'Send to agent');
       sendItemBtn.innerHTML =
         '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2 7.2 8.8"/><path d="M14 2 9.4 14 7.2 8.8 2 6.6 14 2Z"/></svg>';
       sendItemBtn.addEventListener('click', async (e) => {
@@ -624,7 +612,7 @@ async function refreshHistoryList() {
         redrawAllStrokes();
         updateActionButtons();
         closeHistoryModal();
-        showToast('Nota cargada · se guarda sola');
+        showToast('Note loaded · autosaved');
       };
 
       card.addEventListener('click', loadEntry);
@@ -639,7 +627,7 @@ async function refreshHistoryList() {
       historyGrid.appendChild(card);
     }
   } catch (err) {
-    showToast(`Error historial: ${err.message}`);
+    showToast(`History error: ${err.message}`);
   }
 }
 
@@ -658,12 +646,12 @@ async function sendHistoryToAgent(id) {
   const res = await fetch(`/api/history/${encodeURIComponent(id)}/send`, { method: 'POST' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'No se pudo enviar al agente');
+    throw new Error(data.error || 'Could not send to agent');
   }
   showToast(
     data.kind === 'app'
-      ? `Prompt copiado · abriendo ${data.agentLabel}`
-      : `Enviado a ${data.agentLabel}`,
+      ? `Prompt copied · opening ${data.agentLabel}`
+      : `Sent to ${data.agentLabel}`,
   );
   return data;
 }
@@ -686,7 +674,7 @@ function renderAgentList(agents, selectedId) {
 
     const stateLabel = document.createElement('span');
     stateLabel.className = 'agent-state';
-    stateLabel.textContent = agent.available ? (agent.kind === 'app' ? 'app' : 'terminal') : 'no instalado';
+    stateLabel.textContent = agent.available ? (agent.kind === 'app' ? 'app' : 'terminal') : 'not installed';
 
     option.append(input, name, stateLabel);
     agentList.appendChild(option);
@@ -697,7 +685,7 @@ async function openSettingsModal() {
   settingsModal.hidden = false;
   try {
     const res = await fetch('/api/settings');
-    if (!res.ok) throw new Error('No se pudieron cargar los ajustes');
+    if (!res.ok) throw new Error('Could not load settings');
     const data = await res.json();
     const agents = Array.isArray(data.agents) ? data.agents : [];
     const available = agents.filter((a) => a.available);
@@ -718,7 +706,7 @@ function closeSettingsModal() {
 
 let confirmAction = null;
 
-function openConfirm({ title, text, confirmLabel = 'Borrar', onConfirm }) {
+function openConfirm({ title, text, confirmLabel = 'Delete', onConfirm }) {
   confirmTitle.textContent = title;
   confirmText.textContent = text;
   confirmDeleteBtn.textContent = confirmLabel;
@@ -759,18 +747,17 @@ function renderFixWindow(forceWidth = null) {
 
 function openFixWindow() {
   if (state.strokes.length === 0) return false;
+  if (fixState.active) closeFixWindow();
 
   fixState.native = hasNativeHud();
   renderFixWindow(fixState.native ? 640 : null);
 
   fixState.active = true;
-  fixState.moving = true;
   fixState.x = Math.max(0, Math.round((state.sheetW - fixState.w) / 2));
   fixState.y = Math.max(0, Math.round((state.sheetH - fixState.h) / 2));
   fixState.hasLastPen = false;
   fixState.wasTouching = false;
   fixState.lastTapTime = 0;
-  fixState.ignoreUntilPenUp = false;
 
   if (fixState.native) {
     fixWindow.hidden = true;
@@ -791,25 +778,19 @@ function openFixWindow() {
 
 function moveFixWindow(dx, dy) {
   if (fixState.native) {
-    // El área activa de la tableta se mapea a la ventana del HUD; un pequeño
-    // factor hace que la nota recorra la pantalla del Mac con naturalidad.
-    notifyHud('fixMove', { dx: dx * 2, dy: dy * 2 });
+    // dx/dy are normalized pen deltas (0..1 across the tablet). The HUD maps
+    // them to screen points and eases the window towards the target.
+    notifyHud('fixMove', { dx, dy });
     return;
   }
   const maxX = Math.max(0, state.sheetW - fixState.w);
   const maxY = Math.max(0, state.sheetH - fixState.h);
-  fixState.x = Math.min(Math.max(0, fixState.x + dx), maxX);
-  fixState.y = Math.min(Math.max(0, fixState.y + dy), maxY);
+  fixState.x = Math.min(Math.max(0, fixState.x + dx * state.sheetW), maxX);
+  fixState.y = Math.min(Math.max(0, fixState.y + dy * state.sheetH), maxY);
   applyFixPosition();
 }
 
 function fixFixWindow() {
-  fixState.moving = false;
-  fixState.hasLastPen = false;
-  fixState.wasTouching = false;
-  fixState.lastTapTime = 0;
-  fixState.ignoreUntilPenUp = true;
-
   if (fixState.native) {
     notifyHud('fixPin');
   } else {
@@ -817,7 +798,14 @@ function fixFixWindow() {
     fixWindow.classList.add('is-fixed');
     fixHint.hidden = true;
   }
-  showToast('F · Ventana fijada');
+
+  fixState.active = false;
+  fixState.native = false;
+  fixState.hasLastPen = false;
+  fixState.wasTouching = false;
+  fixState.lastTapTime = 0;
+  clearPenHover();
+  showToast('F · Pinned · hover it with the mouse to close');
 }
 
 function closeFixWindow() {
@@ -825,12 +813,10 @@ function closeFixWindow() {
     notifyHud('fixClose');
   }
   fixState.active = false;
-  fixState.moving = false;
   fixState.native = false;
   fixState.hasLastPen = false;
   fixState.wasTouching = false;
   fixState.lastTapTime = 0;
-  fixState.ignoreUntilPenUp = false;
   fixWindow.hidden = true;
   fixWindow.classList.remove('is-moving', 'is-fixed');
   fixHint.hidden = false;
@@ -850,19 +836,17 @@ function handleFixPenEvent(ev) {
   if (ev.type !== 'pen') return;
 
   state.cursor = ev;
-  const cssX = ev.x * state.sheetW;
-  const cssY = ev.y * state.sheetH;
 
   if (!fixState.hasLastPen) {
-    fixState.lastPenX = cssX;
-    fixState.lastPenY = cssY;
+    fixState.lastPenX = ev.x;
+    fixState.lastPenY = ev.y;
     fixState.hasLastPen = true;
   }
 
-  const dx = cssX - fixState.lastPenX;
-  const dy = cssY - fixState.lastPenY;
-  fixState.lastPenX = cssX;
-  fixState.lastPenY = cssY;
+  const dx = ev.x - fixState.lastPenX;
+  const dy = ev.y - fixState.lastPenY;
+  fixState.lastPenX = ev.x;
+  fixState.lastPenY = ev.y;
   if (dx !== 0 || dy !== 0) {
     moveFixWindow(dx, dy);
   }
@@ -894,7 +878,7 @@ function enterCommandMode() {
 
   commandState.idleTimer = setTimeout(() => {
     exitCommandMode();
-    showToast('Comando cancelado');
+    showToast('Command cancelled');
   }, 4000);
 }
 
@@ -913,7 +897,7 @@ async function executeCommandLetter(letter) {
   if (letter === 'N') {
     closeHistoryModal();
     clearPage();
-    showToast('N · Nuevo');
+    showToast('N · New page');
     return;
   }
 
@@ -934,13 +918,13 @@ async function executeCommandLetter(letter) {
   if (letter === 'S') {
     closeHistoryModal();
     if (state.strokes.length === 0) {
-      showToast('S · Página vacía');
+      showToast('S · Empty page');
       return;
     }
     try {
       await saveCurrentToHistory();
       clearPage();
-      showToast('S · Guardado y nuevo');
+      showToast('S · Saved and new page');
     } catch (err) {
       showToast(`Error: ${err.message}`);
     }
@@ -950,14 +934,14 @@ async function executeCommandLetter(letter) {
   if (letter === 'F') {
     closeHistoryModal();
     if (openFixWindow()) {
-      showToast('F · Mueve la ventana y toca dos veces para fijarla');
+      showToast('F · Move the window and tap twice to pin it');
     } else {
-      showToast('F · Página vacía');
+      showToast('F · Empty page');
     }
     return;
   }
 
-  showToast('Comando no reconocido');
+  showToast('Command not recognized');
 }
 
 function finalizeCommandStroke() {
@@ -1190,26 +1174,8 @@ function handleUiTouchEvent(ev, { modalOpen }) {
 
 function handlePenEvent(ev) {
   if (fixState.active) {
-    if (fixState.moving) {
-      handleFixPenEvent(ev);
-      return;
-    }
-
-    if (fixState.ignoreUntilPenUp) {
-      if (ev.type === 'pen') state.cursor = ev;
-      if (ev.type !== 'pen' || !ev.touching) fixState.ignoreUntilPenUp = false;
-      drawCursor();
-      return;
-    }
-
-    if (ev.type === 'pen' && ev.touching) {
-      const fxCssX = ev.x * state.sheetW;
-      const fxCssY = ev.y * state.sheetH;
-      if (document.elementFromPoint(fxCssX, fxCssY)?.closest('.fix-close')) {
-        handleUiTouchEvent(ev, { modalOpen: false });
-        return;
-      }
-    }
+    handleFixPenEvent(ev);
+    return;
   }
 
   if (commandState.active) {
@@ -1332,24 +1298,24 @@ function applyStatus(msg) {
   );
 
   if (state.connectionStatus === 'connected') {
-    statusBtn.title = `Conectado (${msg.deviceInfo?.deviceName || 'reMarkable'}) · Clic para desconectar`;
+    statusBtn.title = `Connected (${msg.deviceInfo?.deviceName || 'reMarkable'}) · Click to disconnect`;
     submitConnectBtn.disabled = false;
-    submitConnectBtn.textContent = 'Conectar';
+    submitConnectBtn.textContent = 'Connect';
     state.userDismissedModal = false;
     closeConnectModal();
   } else if (state.connectionStatus === 'connecting') {
-    statusBtn.title = `Conectando a ${msg.host || '10.11.99.1'}…`;
+    statusBtn.title = `Connecting to ${msg.host || '10.11.99.1'}…`;
     submitConnectBtn.disabled = true;
-    submitConnectBtn.textContent = 'Conectando…';
+    submitConnectBtn.textContent = 'Connecting…';
   } else if (state.connectionStatus === 'error') {
-    statusBtn.title = msg.error || 'Error de conexión';
+    statusBtn.title = msg.error || 'Connection error';
     submitConnectBtn.disabled = false;
-    submitConnectBtn.textContent = 'Conectar';
-    openConnectModal(msg.error || 'No se pudo conectar');
+    submitConnectBtn.textContent = 'Connect';
+    openConnectModal(msg.error || 'Could not connect');
   } else {
-    statusBtn.title = 'Desconectado · Clic para conectar';
+    statusBtn.title = 'Disconnected · Click to connect';
     submitConnectBtn.disabled = false;
-    submitConnectBtn.textContent = 'Conectar';
+    submitConnectBtn.textContent = 'Connect';
     if (!state.hasSeenInitialStatus && !state.userDismissedModal) {
       if (rememberedCredentials && !autoConnectAttempted) {
         autoConnectAttempted = true;
@@ -1434,7 +1400,7 @@ saveHistoryBtn.addEventListener('click', async () => {
   try {
     saveHistoryBtn.disabled = true;
     const res = await saveCurrentToHistory();
-    showToast(res.empty ? 'Página vacía' : 'Guardado en historial');
+    showToast(res.empty ? 'Empty page' : 'Saved to history');
   } catch (err) {
     showToast(`Error: ${err.message}`);
   } finally {
@@ -1457,7 +1423,7 @@ sendBtn.addEventListener('click', async () => {
     sendBtn.disabled = true;
     const res = await saveCurrentToHistory();
     if (res.empty) {
-      showToast('Página vacía');
+      showToast('Empty page');
       return;
     }
     await sendHistoryToAgent(res.item.id);
@@ -1482,7 +1448,7 @@ settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const checked = agentList.querySelector('input[name="agent"]:checked');
   if (!checked) {
-    showToast('Elige un agente disponible');
+    showToast('Choose an available agent');
     return;
   }
   try {
@@ -1494,10 +1460,10 @@ settingsForm.addEventListener('submit', async (e) => {
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      throw new Error(data.error || 'No se pudieron guardar los ajustes');
+      throw new Error(data.error || 'Could not save settings');
     }
     closeSettingsModal();
-    showToast('Ajustes guardados');
+    showToast('Settings saved');
   } catch (err) {
     showToast(`Error: ${err.message}`);
   } finally {
