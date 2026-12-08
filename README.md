@@ -17,24 +17,68 @@ The app streams pen input from the tablet over SSH, renders every stroke in real
 
 ## Requirements
 
-- macOS 13 or newer (the HUD uses AppKit, WebKit and Vision).
 - Node.js 18 or newer.
-- Xcode Command Line Tools to build the HUD (`swiftc`).
 - A reMarkable 2 tablet connected over USB-C.
 - SSH access enabled on the tablet. The password is shown on the device under **Settings → Help → Copyrights**.
 - The tablet must be reachable at `10.11.99.1` (the default USB-C network address).
+- Optional native HUD: macOS 13 or newer with Xcode Command Line Tools (`swiftc`). Without it, the app runs in your browser, on any OS.
 
-## Installation
+## Quick start
+
+### macOS (one command, installs into /Applications)
 
 ```bash
 npm install
-npm run build:hud
+npm run install:macos
+```
+
+`install:macos` builds the native HUD, creates `reMarkable Live Viewer.app` and copies it to `/Applications` (or `~/Applications` if that is not writable), then opens it. After that, launch it from Finder, Spotlight or the Dock. Add `--no-open` to skip opening it:
+
+```bash
+npm run install:macos -- --no-open
+```
+
+### macOS / Linux (terminal)
+
+```bash
+./tools/run.sh
+```
+
+Installs dependencies the first time, builds the HUD on macOS if missing, then starts the server. On Linux the HUD does not exist, so the web app opens in your default browser.
+
+### Windows
+
+```bat
+tools\run.cmd
+```
+
+Or double-click `tools\run.cmd` in Explorer. The web app opens in your default browser.
+
+### Manual
+
+```bash
+npm install
+npm run build:hud   # macOS only
 npm start
 ```
 
-`npm start` starts the local server on port `3789` and opens the HUD. If the HUD binary is missing, it falls back to opening the web app in the default browser.
+`npm start` starts the local server on port `3789` and opens the HUD (macOS) or the browser. The server automatically tries the next free port if `3789` is taken. The actual URL is printed in the terminal.
 
-The server automatically tries the next free port if `3789` is taken. The actual URL is printed in the terminal.
+### Double-clickable app (macOS, no terminal)
+
+```bash
+npm run build:app
+open "dist/reMarkable Live Viewer.app"
+```
+
+This generates `dist/reMarkable Live Viewer.app`, a thin wrapper that starts `node server.mjs` for you. Double-click it from Finder, drag it to the Dock or to `/Applications`.
+
+- The bundle stores the absolute path of this project, so rebuild it (`npm run build:app`) if you move the folder or switch Node installations.
+- Only one instance runs at a time. A second double-click is ignored while the viewer is open.
+- The window always opens docked to the right edge of the screen under the mouse pointer, vertically centred.
+- To stop it, use the pencil icon in the menu bar → **Quit** in the HUD. Node and the server shut down with it.
+- Server logs go to `~/Library/Logs/reMarkableLiveViewer.log`.
+- `npm install` and `npm run build:hud` must have been run at least once, since the app only starts the server.
 
 ## Usage
 
@@ -68,9 +112,11 @@ Command mode is cancelled automatically after a few seconds without input.
 The `F` command takes the current page and opens it in a floating always-on-top window.
 
 - Move the pen and the window follows the pen movement, relative to where the pen was before. The cursor position on screen does not matter.
-- Tap twice anywhere to fix the window in place (`Click two times to fix`).
-- While the window is fixed you can keep writing on the page underneath, and start a new page without losing the reference.
-- Press `Esc` to close it.
+- Tap twice anywhere to fix the window in place (`Toca dos veces para fijar`).
+- You can pin as many windows as you want. Every `F` opens a new one.
+- Pinned windows are inert: the pen cannot move or interact with them. Hover them with the mouse and a **×** button appears to close them. That is the only way to remove one.
+- While a window is pinned you can keep writing on the page underneath, and start a new page without losing the reference.
+- Press `Esc` to close the note that is still following the pen (unpinned ones already fixed stay).
 
 When the HUD is not running (plain browser), the note opens as an in-app floating window with the same behavior.
 
@@ -95,7 +141,11 @@ Supported agents:
 | Antigravity CLI | `agy -i "<prompt>"` |
 | Antigravity app | Copies the prompt to the clipboard and opens the note folder in the app |
 
-Only installed agents are selectable. Terminal agents open in Terminal.app; macOS may ask for Automation permission on the first run.
+Only installed agents are selectable. Detection looks at `PATH` plus the usual user tool folders (`~/.local/bin`, `~/bin`, `~/.bun/bin`, Homebrew prefixes), so CLIs installed outside a Finder-launched app's minimal `PATH` (such as `agy` in `~/.local/bin`) are still found.
+
+Agents open in a terminal window: Terminal.app on macOS, `x-terminal-emulator` / gnome-terminal / konsole / kitty / alacritty / wezterm / xterm on Linux (falls back to running in the background), and a new `cmd` window on Windows. The Antigravity app agent is macOS-only.
+
+The default prompt is in English: `Look at this note and read it: {file}`. Existing `settings.json` values take precedence, so clear or edit the prompt field to get the default back.
 
 The gear button opens the agent settings: choose the default agent and edit the prompt. Use `{file}` as the placeholder for the absolute path of the rendered PNG.
 
