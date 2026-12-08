@@ -8,6 +8,17 @@ const CMD_COLOR = '#2563EB';
 const BASE_WIDTH = 1.3;
 const RM_PORTRAIT_W = 1404;
 const RM_PORTRAIT_H = 1872;
+const DEFAULT_ZOOM_ENABLED = true;
+const DEFAULT_ZOOM_LEVEL = 1.8;
+const MIN_ZOOM_LEVEL = 1.2;
+const MAX_ZOOM_LEVEL = 3.0;
+const ZOOM_IDLE_OUT_MS = 1800;
+const ZOOM_DEADZONE_FRAC = 0.14;
+const ZOOM_ENGAGE_DIST = 0.005;
+const ZOOM_ENGAGE_HOLD_MS = 120;
+const ZOOM_IN_TAU_S = 0.13;
+const ZOOM_OUT_TAU_S = 0.21;
+const ZOOM_PAN_TAU_S = 0.11;
 
 const pillBar = document.getElementById('pillBar');
 const statusBtn = document.getElementById('statusBtn');
@@ -30,6 +41,7 @@ const commandTimerBar = document.getElementById('commandTimerBar');
 const toastEl = document.getElementById('toast');
 const pageWipe = document.getElementById('pageWipe');
 const saveBadge = document.getElementById('saveBadge');
+const zoomBadge = document.getElementById('zoomBadge');
 
 const connectionChip = document.getElementById('connectionChip');
 const connectionChipBtn = document.getElementById('connectionChipBtn');
@@ -55,6 +67,10 @@ const modalError = document.getElementById('modalError');
 const settingsModal = document.getElementById('settingsModal');
 const closeSettingsBtn = document.getElementById('closeSettingsBtn');
 const settingsForm = document.getElementById('settingsForm');
+const zoomEnabledInput = document.getElementById('zoomEnabledInput');
+const zoomLevelField = document.getElementById('zoomLevelField');
+const zoomLevelInput = document.getElementById('zoomLevelInput');
+const zoomLevelValue = document.getElementById('zoomLevelValue');
 const agentList = document.getElementById('agentList');
 const promptInput = document.getElementById('promptInput');
 const saveSettingsBtn = document.getElementById('saveSettingsBtn');
@@ -120,6 +136,30 @@ const fixState = {
   hasLastPen: false,
   wasTouching: false,
   lastTapTime: 0,
+};
+
+const zoomSettings = {
+  enabled: DEFAULT_ZOOM_ENABLED,
+  level: DEFAULT_ZOOM_LEVEL,
+};
+
+let loadedAgentId = null;
+const strokeBoundsCache = new WeakMap();
+const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+
+const camera = {
+  scale: 1,
+  targetScale: 1,
+  focusX: 0.5,
+  focusY: 0.5,
+  targetX: 0.5,
+  targetY: 0.5,
+  engaged: false,
+  rafId: null,
+  lastFrameAt: 0,
+  idleTimer: null,
+  strokeStartAt: 0,
+  strokeTravel: 0,
 };
 
 let ws = null;
@@ -293,11 +333,13 @@ function openOverlay(element) {
     clearTimeout(pending);
     overlayCloseTimers.delete(element);
   }
+  disengageZoom();
   hideBarForPen();
   hideToast();
   element.classList.remove('is-closing');
   element.hidden = false;
   updateEmptyHint();
+  updateZoomBadge();
   sound.play('open');
 }
 
@@ -305,6 +347,7 @@ function closeOverlay(element, { silent = false } = {}) {
   if (element.hidden) return;
   element.classList.add('is-closing');
   updateEmptyHint();
+  updateZoomBadge();
   if (!silent) {
     sound.play('close');
   }
@@ -313,6 +356,7 @@ function closeOverlay(element, { silent = false } = {}) {
     element.classList.remove('is-closing');
     overlayCloseTimers.delete(element);
     updateEmptyHint();
+    updateZoomBadge();
   }, OVERLAY_CLOSE_MS);
   overlayCloseTimers.set(element, timer);
 }
@@ -352,7 +396,7 @@ document.addEventListener(
   (event) => {
     const target =
       event.target instanceof Element
-        ? event.target.closest('button, .history-card, .agent-option, #rememberInput')
+        ? event.target.closest('button, .history-card, .agent-option, #rememberInput, #zoomEnabledInput')
         : null;
     if (!target || target.disabled) return;
     if (SILENT_CLICK_IDS.has(target.id)) return;
@@ -372,7 +416,7 @@ document.addEventListener(
       }
       return;
     }
-    if (target.id === 'passwordToggle' || target.id === 'rememberInput') {
+    if (target.id === 'passwordToggle' || target.id === 'rememberInput' || target.id === 'zoomEnabledInput') {
       const now = performance.now();
       if (now - lastToggleSoundAt > 40) {
         lastToggleSoundAt = now;
@@ -384,6 +428,222 @@ document.addEventListener(
   },
   true,
 );
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function normalizeZoomLevel(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_ZOOM_LEVEL;
+  const clamped = clamp(num, MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
+  return Math.round(clamped * 10) / 10;
+}
+
+function getClampedCamera() {
+  const scale = Math.max(1, camera.scale);
+  const half = 0.5 / scale;
+  return {
+    scale,
+    cx: clamp(camera.focusX, half, 1 - half),
+    cy: clamp(camera.focusY, half, 1 - half),
+  };
+}
+
+function applyCameraTransform(ctx) {
+  const { scale, cx, cy } = getClampedCamera();
+  const tx = state.sheetW / 2 - cx * state.sheetW * scale;
+  const ty = state.sheetH / 2 - cy * state.sheetH * scale;
+  ctx.setTransform(state.dpr * scale, 0, 0, state.dpr * scale, state.dpr * tx, state.dpr * ty);
+}
+
+function paperToScreenXY(nx, ny) {
+  const { scale, cx, cy } = getClampedCamera();
+  const tx = state.sheetW / 2 - cx * state.sheetW * scale;
+  const ty = state.sheetH / 2 - cy * state.sheetH * scale;
+  return {
+    x: nx * state.sheetW * scale + tx,
+    y: ny * state.sheetH * scale + ty,
+  };
+}
+
+function getStrokeBounds(stroke) {
+  let cached = strokeBoundsCache.get(stroke);
+  if (cached && cached.len === stroke.points.length) {
+    return cached;
+  }
+  const pts = stroke.points;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of pts) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  cached = { len: pts.length, minX, maxX, minY, maxY };
+  strokeBoundsCache.set(stroke, cached);
+  return cached;
+}
+
+function updateZoomBadge() {
+  if (!zoomBadge) return;
+  const show =
+    zoomSettings.enabled &&
+    (camera.engaged || camera.scale > 1.04) &&
+    !isModalOpen() &&
+    !commandState.active &&
+    !fixState.active;
+  zoomBadge.textContent = `${zoomSettings.level.toFixed(1)}×`;
+  zoomBadge.classList.toggle('is-shown', show);
+}
+
+function stopCameraAnimation() {
+  if (camera.rafId !== null) {
+    cancelAnimationFrame(camera.rafId);
+    camera.rafId = null;
+  }
+  camera.lastFrameAt = 0;
+}
+
+function stepCamera(now) {
+  camera.rafId = null;
+  const dt = camera.lastFrameAt ? Math.min(0.05, Math.max(0.001, (now - camera.lastFrameAt) / 1000)) : 1 / 60;
+  camera.lastFrameAt = now;
+
+  if (reducedMotionQuery?.matches) {
+    camera.scale = camera.targetScale;
+    camera.focusX = camera.targetX;
+    camera.focusY = camera.targetY;
+  } else {
+    const scaleTau = camera.targetScale >= camera.scale ? ZOOM_IN_TAU_S : ZOOM_OUT_TAU_S;
+    const scaleAlpha = 1 - Math.exp(-dt / scaleTau);
+    const panAlpha = 1 - Math.exp(-dt / ZOOM_PAN_TAU_S);
+    camera.scale += (camera.targetScale - camera.scale) * scaleAlpha;
+    camera.focusX += (camera.targetX - camera.focusX) * panAlpha;
+    camera.focusY += (camera.targetY - camera.focusY) * panAlpha;
+  }
+
+  const scaleDone = Math.abs(camera.targetScale - camera.scale) < 0.001;
+  const panDone =
+    !camera.engaged ||
+    (Math.abs(camera.targetX - camera.focusX) < 0.0004 && Math.abs(camera.targetY - camera.focusY) < 0.0004);
+
+  if (scaleDone && panDone) {
+    camera.scale = camera.targetScale;
+    if (!camera.engaged && camera.targetScale === 1) {
+      camera.focusX = 0.5;
+      camera.focusY = 0.5;
+      camera.targetX = 0.5;
+      camera.targetY = 0.5;
+    } else {
+      camera.focusX = camera.targetX;
+      camera.focusY = camera.targetY;
+    }
+  }
+
+  redrawAllStrokes();
+  drawCursor();
+  updateZoomBadge();
+
+  if (!(scaleDone && panDone)) {
+    camera.rafId = requestAnimationFrame(stepCamera);
+  } else {
+    camera.lastFrameAt = 0;
+  }
+}
+
+function startCameraAnimation() {
+  if (camera.rafId !== null) return;
+  camera.lastFrameAt = 0;
+  camera.rafId = requestAnimationFrame(stepCamera);
+}
+
+function updateZoomTargetForPoint(nx, ny, { forceCenter = false } = {}) {
+  const z = Math.max(1, zoomSettings.level);
+  const half = 0.5 / z;
+  const px = clamp(nx, 0, 1);
+  const py = clamp(ny, 0, 1);
+
+  if (forceCenter) {
+    camera.targetX = clamp(px, half, 1 - half);
+    camera.targetY = clamp(py, half, 1 - half);
+  } else {
+    const dead = ZOOM_DEADZONE_FRAC / z;
+    let tx = camera.targetX;
+    let ty = camera.targetY;
+    if (px - tx > dead) tx = px - dead;
+    else if (px - tx < -dead) tx = px + dead;
+    if (py - ty > dead) ty = py - dead;
+    else if (py - ty < -dead) ty = py + dead;
+    camera.targetX = clamp(tx, half, 1 - half);
+    camera.targetY = clamp(ty, half, 1 - half);
+  }
+
+  if (camera.scale <= 1.005) {
+    camera.focusX = camera.targetX;
+    camera.focusY = camera.targetY;
+  }
+}
+
+function engageZoomAt(nx, ny, { forceCenter = false } = {}) {
+  if (!zoomSettings.enabled || zoomSettings.level <= 1) return;
+  if (isModalOpen() || commandState.active || fixState.active || uiTouch.active) return;
+
+  clearTimeout(camera.idleTimer);
+  camera.idleTimer = null;
+
+  const wasEngaged = camera.engaged;
+  camera.engaged = true;
+  camera.targetScale = zoomSettings.level;
+  updateZoomTargetForPoint(nx, ny, { forceCenter: forceCenter || !wasEngaged });
+  updateZoomBadge();
+  startCameraAnimation();
+}
+
+function scheduleZoomOut(delayMs = ZOOM_IDLE_OUT_MS) {
+  clearTimeout(camera.idleTimer);
+  camera.idleTimer = setTimeout(() => {
+    camera.idleTimer = null;
+    disengageZoom();
+  }, delayMs);
+}
+
+function disengageZoom({ immediate = false } = {}) {
+  clearTimeout(camera.idleTimer);
+  camera.idleTimer = null;
+  camera.engaged = false;
+  camera.targetScale = 1;
+  camera.targetX = camera.focusX;
+  camera.targetY = camera.focusY;
+
+  if (immediate) {
+    stopCameraAnimation();
+    camera.scale = 1;
+    camera.focusX = 0.5;
+    camera.focusY = 0.5;
+    camera.targetX = 0.5;
+    camera.targetY = 0.5;
+    redrawAllStrokes();
+    drawCursor();
+    updateZoomBadge();
+    return;
+  }
+
+  updateZoomBadge();
+  if (Math.abs(camera.scale - 1) > 0.001) {
+    startCameraAnimation();
+  } else {
+    camera.scale = 1;
+    camera.focusX = 0.5;
+    camera.focusY = 0.5;
+    camera.targetX = 0.5;
+    camera.targetY = 0.5;
+    drawCursor();
+  }
+}
 
 function toCanvasXY(nx, ny, width = state.sheetW, height = state.sheetH) {
   return {
@@ -500,8 +760,24 @@ function redrawAllStrokes() {
   ctx.save();
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
   ctx.clearRect(0, 0, state.sheetW, state.sheetH);
+  applyCameraTransform(ctx);
+
+  const { scale, cx, cy } = getClampedCamera();
+  const cull = scale > 1.02;
+  const half = 0.5 / scale;
+  const pad = 0.04;
+  const viewMinX = cx - half - pad;
+  const viewMaxX = cx + half + pad;
+  const viewMinY = cy - half - pad;
+  const viewMaxY = cy + half + pad;
 
   for (const stroke of state.strokes) {
+    if (cull && stroke.points.length > 0) {
+      const b = getStrokeBounds(stroke);
+      if (b.maxX < viewMinX || b.minX > viewMaxX || b.maxY < viewMinY || b.minY > viewMaxY) {
+        continue;
+      }
+    }
     drawStrokeSegment(ctx, stroke, 1, stroke.points.length - 1);
   }
   if (state.activeStroke) {
@@ -547,9 +823,10 @@ function drawCursor() {
     return;
   }
 
-  const pt = toCanvasXY(state.cursor.x, state.cursor.y);
-  const scaleFactor = state.sheetW / 360;
   const uiMode = isModalOpen() || uiTouch.active || pillBar.classList.contains('is-pen-open');
+  const screenMode = uiMode || commandState.active || fixState.active;
+  const pt = screenMode ? toCanvasXY(state.cursor.x, state.cursor.y) : paperToScreenXY(state.cursor.x, state.cursor.y);
+  const scaleFactor = state.sheetW / 360;
 
   if (uiMode && !commandState.active) {
     const r = state.cursor.touching ? 3.5 : 4.5;
@@ -561,7 +838,8 @@ function drawCursor() {
     ctx.fill();
     ctx.stroke();
   } else if (!commandState.active && state.cursor.tool === 'eraser') {
-    const r = (strokeWidthForPoint(0.5, 'eraser') * scaleFactor) / 2;
+    const camScale = screenMode ? 1 : getClampedCamera().scale;
+    const r = (strokeWidthForPoint(0.5, 'eraser') * scaleFactor * camScale) / 2;
     ctx.strokeStyle = 'rgba(20, 20, 22, 0.55)';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
     ctx.lineWidth = 1.1;
@@ -784,6 +1062,7 @@ async function refreshHistoryList() {
         const entry = await entryRes.json();
         if (!Array.isArray(entry.strokes)) return;
         clearTimeout(historySaveTimer);
+        disengageZoom({ immediate: true });
         state.undoStack.push({
           type: 'replace',
           previousStrokes: state.strokes.slice(),
@@ -874,8 +1153,42 @@ function renderAgentList(agents, selectedId) {
   }
 }
 
+function syncZoomControls(enabled, level) {
+  const active = Boolean(enabled);
+  const normalized = normalizeZoomLevel(level);
+  const pct = ((normalized - MIN_ZOOM_LEVEL) / (MAX_ZOOM_LEVEL - MIN_ZOOM_LEVEL)) * 100;
+
+  if (zoomEnabledInput) {
+    zoomEnabledInput.checked = active;
+  }
+  if (zoomLevelInput) {
+    zoomLevelInput.value = normalized.toFixed(1);
+    zoomLevelInput.disabled = !active;
+    zoomLevelInput.style.setProperty('--zoom-pct', `${pct.toFixed(2)}%`);
+  }
+  if (zoomLevelValue) {
+    zoomLevelValue.textContent = `${normalized.toFixed(1)}×`;
+  }
+  if (zoomLevelField) {
+    zoomLevelField.classList.toggle('is-disabled', !active);
+  }
+}
+
+async function loadInitialSettings() {
+  try {
+    const res = await fetch('/api/settings');
+    if (!res.ok) return;
+    const data = await res.json();
+    loadedAgentId = data.agent || null;
+    zoomSettings.enabled = typeof data.zoomEnabled === 'boolean' ? data.zoomEnabled : DEFAULT_ZOOM_ENABLED;
+    zoomSettings.level = normalizeZoomLevel(data.zoomLevel);
+    syncZoomControls(zoomSettings.enabled, zoomSettings.level);
+  } catch {}
+}
+
 async function openSettingsModal() {
   openOverlay(settingsModal);
+  syncZoomControls(zoomSettings.enabled, zoomSettings.level);
   try {
     const res = await fetch('/api/settings');
     if (!res.ok) throw new Error('Could not load settings');
@@ -886,8 +1199,14 @@ async function openSettingsModal() {
     if (!available.some((a) => a.id === selectedId) && available.length > 0) {
       selectedId = available[0].id;
     }
+    loadedAgentId = data.agent || selectedId || null;
     renderAgentList(agents, selectedId);
     promptInput.value = data.prompt || '';
+    const zoomEnabled = typeof data.zoomEnabled === 'boolean' ? data.zoomEnabled : DEFAULT_ZOOM_ENABLED;
+    const zoomLevel = normalizeZoomLevel(data.zoomLevel);
+    zoomSettings.enabled = zoomEnabled;
+    zoomSettings.level = zoomLevel;
+    syncZoomControls(zoomEnabled, zoomLevel);
   } catch (err) {
     showToast(`Error: ${err.message}`, 'error');
   }
@@ -941,6 +1260,7 @@ function renderFixWindow(forceWidth = null) {
 function openFixWindow() {
   if (state.strokes.length === 0) return false;
   if (fixState.active) closeFixWindow();
+  disengageZoom();
 
   fixState.native = hasNativeHud();
   renderFixWindow(fixState.native ? 640 : null);
@@ -1066,6 +1386,7 @@ function handleFixPenEvent(ev) {
 function enterCommandMode() {
   clearTimeout(commandState.idleTimer);
   clearTimeout(commandState.submitTimer);
+  disengageZoom();
   commandState.active = true;
   commandState.strokes = [];
   commandState.activeStroke = null;
@@ -1076,6 +1397,7 @@ function enterCommandMode() {
   void commandBanner.offsetWidth;
   commandBanner.classList.add('is-counting');
   updateEmptyHint();
+  updateZoomBadge();
   sound.play('command');
 
   commandState.idleTimer = setTimeout(() => {
@@ -1245,6 +1567,9 @@ function finalizeActiveStroke({ skipTripleTap = false } = {}) {
 
   if (finished.points.length > 0) {
     scheduleHistoryAutosave();
+    if (camera.engaged) {
+      scheduleZoomOut();
+    }
   }
 
   if (!skipTripleTap && finished.points.length > 0) {
@@ -1281,7 +1606,7 @@ function updatePenHover(cssX, cssY) {
   const el = document.elementFromPoint(cssX, cssY);
   if (!el) return;
   const target = el.closest(
-    '.pill-btn, .pill-status, .modal-close, .history-delete, .history-send, .history-card, .fix-close, input, textarea, .agent-option, .btn-connect, .btn-danger, .btn-secondary',
+    '.pill-btn, .pill-status, .modal-close, .history-delete, .history-send, .history-card, .fix-close, input, textarea, .agent-option, .toggle-row, .btn-connect, .btn-danger, .btn-secondary',
   );
   if (target) {
     target.classList.add('is-pen-hover');
@@ -1294,12 +1619,32 @@ function updatePenHover(cssX, cssY) {
 
 function activatePenTarget(targetEl) {
   if (!targetEl) return;
-  if (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA') {
+  if (
+    targetEl.tagName === 'TEXTAREA' ||
+    (targetEl.tagName === 'INPUT' && !['checkbox', 'radio', 'range'].includes(targetEl.type))
+  ) {
     notifyHud('focusForInput');
     targetEl.focus();
     return;
   }
   targetEl.click();
+}
+
+function setRangeFromCssX(rangeEl, cssX) {
+  if (!rangeEl || rangeEl.disabled) return;
+  const rect = rangeEl.getBoundingClientRect();
+  if (!rect || rect.width <= 0) return;
+  const min = Number(rangeEl.min) || 0;
+  const max = Number(rangeEl.max) || 100;
+  const step = Number(rangeEl.step) || 0.1;
+  const ratio = clamp((cssX - rect.left) / rect.width, 0, 1);
+  const raw = min + ratio * (max - min);
+  const snapped = Math.round((raw - min) / step) * step + min;
+  const next = clamp(Math.round(snapped * 1000) / 1000, min, max);
+  if (String(rangeEl.value) !== String(next)) {
+    rangeEl.value = String(next);
+    rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
+  }
 }
 
 let mouseBarTimer = null;
@@ -1353,8 +1698,10 @@ function handleUiTouchEvent(ev, { modalOpen }) {
   if (ev.touching) {
     if (!uiTouch.active) {
       const hit = document.elementFromPoint(cssX, cssY);
-      const target = hit?.closest('button, .history-card, .fix-close, input, textarea, .agent-option') || null;
-      const scrollEl = hit?.closest('#historyGrid') || (modalOpen && !historyModal.hidden ? historyGrid : null);
+      const target =
+        hit?.closest('button, .history-card, .fix-close, input, textarea, .agent-option, .toggle-row') || null;
+      const scrollEl =
+        hit?.closest('#historyGrid, .modal-scroll') || (modalOpen && !historyModal.hidden ? historyGrid : null);
       uiTouch.active = true;
       uiTouch.startX = cssX;
       uiTouch.startY = cssY;
@@ -1362,6 +1709,12 @@ function handleUiTouchEvent(ev, { modalOpen }) {
       uiTouch.moved = false;
       uiTouch.scrollEl = scrollEl;
       uiTouch.targetEl = target;
+      if (target?.tagName === 'INPUT' && target.type === 'range') {
+        setRangeFromCssX(target, cssX);
+      }
+    } else if (uiTouch.targetEl?.tagName === 'INPUT' && uiTouch.targetEl.type === 'range') {
+      uiTouch.moved = true;
+      setRangeFromCssX(uiTouch.targetEl, cssX);
     } else {
       const dy = cssY - uiTouch.lastY;
       if (!uiTouch.moved && Math.hypot(cssX - uiTouch.startX, cssY - uiTouch.startY) > 6) {
@@ -1373,7 +1726,7 @@ function handleUiTouchEvent(ev, { modalOpen }) {
       uiTouch.lastY = cssY;
     }
   } else if (uiTouch.active) {
-    if (!uiTouch.moved) {
+    if (!uiTouch.moved && !(uiTouch.targetEl?.tagName === 'INPUT' && uiTouch.targetEl.type === 'range')) {
       activatePenTarget(uiTouch.targetEl);
     }
     uiTouch.active = false;
@@ -1407,6 +1760,9 @@ function handlePenEvent(ev) {
 
   if (ev.type === 'hover_end') {
     finalizeActiveStroke();
+    if (camera.engaged && !camera.idleTimer) {
+      scheduleZoomOut();
+    }
     hideBarForPen();
     clearPenHover();
     state.cursor = null;
@@ -1426,21 +1782,31 @@ function handlePenEvent(ev) {
   document.body.classList.remove('is-mouse-active');
 
   if (!state.activeStroke && !ev.touching) {
-    if (ev.y >= 0.84) {
-      pillBar.classList.add('is-pen-open');
-    } else if (ev.y < 0.78) {
-      pillBar.classList.remove('is-pen-open');
+    if (!camera.engaged) {
+      if (ev.y >= 0.84) {
+        pillBar.classList.add('is-pen-open');
+      } else if (ev.y < 0.78) {
+        pillBar.classList.remove('is-pen-open');
+      }
     }
     if (pillBar.classList.contains('is-pen-open')) {
       updatePenHover(cssX, cssY);
+      disengageZoom();
     } else {
       clearPenHover();
+      if (camera.engaged) {
+        updateZoomTargetForPoint(ev.x, ev.y);
+        if (Math.hypot(camera.targetX - camera.focusX, camera.targetY - camera.focusY) > 0.0005) {
+          startCameraAnimation();
+        }
+      }
     }
   }
 
   if (ev.touching && !state.activeStroke) {
     const hitPill = document.elementFromPoint(cssX, cssY)?.closest('#pillBar');
     if (hitPill) {
+      disengageZoom();
       handleUiTouchEvent(ev, { modalOpen: false });
       return;
     }
@@ -1461,19 +1827,37 @@ function handlePenEvent(ev) {
         points: [],
       };
       state.lastDrawnIndex = 0;
+      camera.strokeStartAt = performance.now();
+      camera.strokeTravel = 0;
+      if (camera.engaged) {
+        engageZoomAt(ev.x, ev.y);
+      }
     }
 
     const pts = state.activeStroke.points;
     const prev = pts[pts.length - 1];
     if (!prev || Math.hypot(ev.x - prev.x, ev.y - prev.y) > 0.00025 || Math.abs(ev.p - prev.p) > 0.01) {
+      if (prev) {
+        camera.strokeTravel += Math.hypot(ev.x - prev.x, ev.y - prev.y);
+      }
       pts.push({ x: ev.x, y: ev.y, p: ev.p });
       const ctx = inkCanvas.getContext('2d');
       ctx.save();
-      ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+      applyCameraTransform(ctx);
       drawStrokeSegment(ctx, state.activeStroke, Math.max(1, state.lastDrawnIndex), pts.length - 1);
       ctx.restore();
       state.lastDrawnIndex = pts.length - 1;
       updateActionButtons();
+
+      if (camera.engaged) {
+        engageZoomAt(ev.x, ev.y);
+      } else if (
+        zoomSettings.enabled &&
+        zoomSettings.level > 1 &&
+        (camera.strokeTravel >= ZOOM_ENGAGE_DIST || performance.now() - camera.strokeStartAt >= ZOOM_ENGAGE_HOLD_MS)
+      ) {
+        engageZoomAt(ev.x, ev.y, { forceCenter: true });
+      }
     }
   } else if (state.activeStroke) {
     finalizeActiveStroke();
@@ -1628,6 +2012,7 @@ function clearPage({ silent = false } = {}) {
   if (state.activeStroke) {
     finalizeActiveStroke({ skipTripleTap: true });
   }
+  disengageZoom();
   if (state.strokes.length === 0) return;
   clearTimeout(historySaveTimer);
   state.undoStack.push({
@@ -1716,23 +2101,41 @@ settingsModal.addEventListener('click', (e) => {
   if (e.target === settingsModal) closeSettingsModal();
 });
 
+zoomEnabledInput?.addEventListener('change', () => {
+  syncZoomControls(zoomEnabledInput.checked, zoomLevelInput.value);
+});
+
+zoomLevelInput?.addEventListener('input', () => {
+  syncZoomControls(zoomEnabledInput.checked, zoomLevelInput.value);
+});
+
 settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const checked = agentList.querySelector('input[name="agent"]:checked');
-  if (!checked) {
-    showToast('Choose an available agent');
-    return;
-  }
+  const agent = checked?.value || loadedAgentId;
+  const zoomEnabled = zoomEnabledInput ? zoomEnabledInput.checked : DEFAULT_ZOOM_ENABLED;
+  const zoomLevel = normalizeZoomLevel(zoomLevelInput?.value ?? DEFAULT_ZOOM_LEVEL);
   try {
     saveSettingsBtn.disabled = true;
     const res = await fetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agent: checked.value, prompt: promptInput.value }),
+      body: JSON.stringify({
+        ...(agent ? { agent } : {}),
+        prompt: promptInput.value,
+        zoomEnabled,
+        zoomLevel,
+      }),
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
       throw new Error(data.error || 'Could not save settings');
+    }
+    zoomSettings.enabled = typeof data.zoomEnabled === 'boolean' ? data.zoomEnabled : zoomEnabled;
+    zoomSettings.level = normalizeZoomLevel(data.zoomLevel ?? zoomLevel);
+    syncZoomControls(zoomSettings.enabled, zoomSettings.level);
+    if (!zoomSettings.enabled) {
+      disengageZoom();
     }
     closeSettingsModal({ silent: true });
     pulseButton(saveSettingsBtn);
@@ -1872,6 +2275,8 @@ window.addEventListener('keydown', (e) => {
     } else if (!connectModal.hidden) {
       state.userDismissedModal = true;
       closeConnectModal();
+    } else if (camera.engaged || camera.scale > 1.01) {
+      disengageZoom();
     }
   }
 });
@@ -1888,4 +2293,6 @@ window.addEventListener('resize', () => {
 
 resizePaper();
 updateActionButtons();
+syncZoomControls(zoomSettings.enabled, zoomSettings.level);
+loadInitialSettings();
 connectWebSocket();

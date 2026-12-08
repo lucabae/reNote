@@ -16,6 +16,17 @@ const HISTORY_DIR = path.join(__dirname, 'history');
 const SETTINGS_FILE = path.join(__dirname, 'settings.json');
 
 const DEFAULT_PROMPT = 'Look at this note and read it: {file}';
+const DEFAULT_ZOOM_ENABLED = true;
+const DEFAULT_ZOOM_LEVEL = 1.8;
+const MIN_ZOOM_LEVEL = 1.2;
+const MAX_ZOOM_LEVEL = 3.0;
+
+function normalizeZoomLevel(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_ZOOM_LEVEL;
+  const clamped = Math.max(MIN_ZOOM_LEVEL, Math.min(MAX_ZOOM_LEVEL, num));
+  return Math.round(clamped * 10) / 10;
+}
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
@@ -99,7 +110,9 @@ async function loadSettings() {
   const agent = AGENTS.some((a) => a.id === stored.agent) ? stored.agent : AGENTS[0].id;
   const prompt =
     typeof stored.prompt === 'string' && stored.prompt.trim() ? stored.prompt.trim() : DEFAULT_PROMPT;
-  return { agent, prompt };
+  const zoomEnabled = typeof stored.zoomEnabled === 'boolean' ? stored.zoomEnabled : DEFAULT_ZOOM_ENABLED;
+  const zoomLevel = normalizeZoomLevel(stored.zoomLevel);
+  return { agent, prompt, zoomEnabled, zoomLevel };
 }
 
 function shellQuote(value) {
@@ -664,12 +677,20 @@ const httpServer = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && url.pathname === '/api/settings') {
     try {
+      const current = await loadSettings();
       const body = await readJsonBody(req);
-      const agent = AGENTS.some((a) => a.id === body.agent) ? body.agent : AGENTS[0].id;
+      const agent = AGENTS.some((a) => a.id === body.agent) ? body.agent : current.agent;
       const prompt =
-        typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt.trim() : DEFAULT_PROMPT;
-      await fs.writeFile(SETTINGS_FILE, JSON.stringify({ agent, prompt }, null, 2));
-      sendJson(res, 200, { ok: true, agent, prompt });
+        typeof body.prompt === 'string' && body.prompt.trim()
+          ? body.prompt.trim()
+          : body.prompt === undefined
+            ? current.prompt
+            : DEFAULT_PROMPT;
+      const zoomEnabled = typeof body.zoomEnabled === 'boolean' ? body.zoomEnabled : current.zoomEnabled;
+      const zoomLevel = body.zoomLevel !== undefined ? normalizeZoomLevel(body.zoomLevel) : current.zoomLevel;
+      const next = { agent, prompt, zoomEnabled, zoomLevel };
+      await fs.writeFile(SETTINGS_FILE, JSON.stringify(next, null, 2));
+      sendJson(res, 200, { ok: true, ...next });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || 'Could not save settings' });
     }
