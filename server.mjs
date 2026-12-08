@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync, accessSync, constants as fsConstants } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Client } from 'ssh2';
@@ -15,7 +15,23 @@ const CAPTURES_DIR = path.join(__dirname, 'captures');
 const HISTORY_DIR = path.join(__dirname, 'history');
 const SETTINGS_FILE = path.join(__dirname, 'settings.json');
 
-const DEFAULT_PROMPT = 'Mira esta nota y léela: {file}';
+const DEFAULT_PROMPT = 'Look at this note and read it: {file}';
+
+const IS_MAC = process.platform === 'darwin';
+const IS_WIN = process.platform === 'win32';
+
+// Finder-launched apps (and some terminals) get a minimal PATH. Always look in
+// the usual user tool directories too, otherwise CLIs like agy look "missing".
+const EXTRA_BIN_DIRS = [
+  path.join(os.homedir(), '.local', 'bin'),
+  path.join(os.homedir(), 'bin'),
+  path.join(os.homedir(), '.bun', 'bin'),
+  path.join(os.homedir(), '.npm-global', 'bin'),
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/local/bin',
+  '/opt/local/bin',
+];
 
 const AGENTS = [
   { id: 'opencode', label: 'OpenCode', kind: 'terminal', bin: ['opencode'] },
@@ -25,18 +41,49 @@ const AGENTS = [
   { id: 'antigravity', label: 'Antigravity (app)', kind: 'app', app: 'Antigravity' },
 ];
 
+function isExecutableFile(filePath) {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    if (IS_WIN) return true;
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function binaryNames(name) {
+  if (!IS_WIN) return [name];
+  const exts = (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean);
+  const names = [name];
+  for (const ext of exts) {
+    names.push(name + ext.toLowerCase(), name + ext.toUpperCase());
+  }
+  return names;
+}
+
+function searchDirs() {
+  const fromEnv = (process.env.PATH || '').split(path.delimiter);
+  return [...new Set([...fromEnv, ...EXTRA_BIN_DIRS])].filter(Boolean);
+}
+
 function findBinary(bins) {
+  const dirs = searchDirs();
   for (const bin of bins) {
-    try {
-      const found = execFileSync('/usr/bin/which', [bin], { encoding: 'utf8' }).trim();
-      if (found) return found;
-    } catch {}
+    if (bin.includes(path.sep) && isExecutableFile(bin)) return bin;
+    for (const name of binaryNames(bin)) {
+      for (const dir of dirs) {
+        const full = path.join(dir, name);
+        if (isExecutableFile(full)) return full;
+      }
+    }
   }
   return null;
 }
 
 function isAgentAvailable(agent) {
   if (agent.kind === 'app') {
+    if (!IS_MAC) return false;
     return ['/Applications', path.join(os.homedir(), 'Applications')].some((dir) =>
       existsSync(path.join(dir, `${agent.app}.app`)),
     );
@@ -59,21 +106,71 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
-function openInTerminal(command) {
-  const escaped = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const script = `tell application "Terminal"\n  activate\n  do script "${escaped}"\nend tell`;
+function runDetached(bin, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn('osascript', ['-e', script]);
-    let stderr = '';
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
+    let child;
+    try {
+      child = spawn(bin, args, { detached: true, stdio: 'ignore' });
+    } catch (err) {
+      reject(err);
+      return;
+    }
     child.on('error', reject);
-    child.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr.trim() || 'No se pudo abrir Terminal'));
+    child.on('spawn', () => {
+      child.unref();
+      resolve();
     });
   });
+}
+
+function openInTerminal(command) {
+  if (IS_MAC) {
+    const escaped = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const script = `tell application "Terminal"\n  activate\n  do script "${escaped}"\nend tell`;
+    return new Promise((resolve, reject) => {
+      const child = spawn('osascript', ['-e', script]);
+      let stderr = '';
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || 'Could not open Terminal'));
+      });
+    });
+  }
+
+  if (IS_WIN) {
+    return runDetached('cmd.exe', ['/c', `start "" cmd /k ${command}`]);
+  }
+
+  const run = `${command}; exec bash`;
+  const terminals = [
+    ['x-terminal-emulator', ['-e', 'bash', '-lc', run]],
+    ['gnome-terminal', ['--', 'bash', '-lc', run]],
+    ['konsole', ['-e', 'bash', '-lc', run]],
+    ['kitty', ['bash', '-lc', run]],
+    ['alacritty', ['-e', 'bash', '-lc', run]],
+    ['wezterm', ['start', '--', 'bash', '-lc', run]],
+    ['xterm', ['-e', 'bash', '-lc', run]],
+  ];
+  for (const [bin, args] of terminals) {
+    const found = findBinary([bin]);
+    if (found) return runDetached(found, args);
+  }
+
+  // No terminal emulator found: run it in the background anyway.
+  return runDetached('bash', ['-lc', command]);
+}
+
+function openExternal(url) {
+  const target = IS_MAC
+    ? ['open', [url]]
+    : IS_WIN
+      ? ['cmd.exe', ['/c', 'start', '', url]]
+      : ['xdg-open', [url]];
+  runDetached(target[0], target[1]).catch(() => {});
 }
 
 async function sendToAgent({ agentId, promptTemplate, filePath }) {
@@ -83,8 +180,11 @@ async function sendToAgent({ agentId, promptTemplate, filePath }) {
     : `${promptTemplate}\n\n${filePath}`;
 
   if (agent.kind === 'app') {
+    if (!IS_MAC) {
+      throw new Error(`${agent.label} is only available on macOS`);
+    }
     if (!isAgentAvailable(agent)) {
-      throw new Error(`${agent.label} no está instalado`);
+      throw new Error(`${agent.label} is not installed`);
     }
     try {
       execFileSync('/usr/bin/pbcopy', { input: prompt });
@@ -96,7 +196,7 @@ async function sendToAgent({ agentId, promptTemplate, filePath }) {
 
   const bin = findBinary(agent.bin);
   if (!bin) {
-    throw new Error(`${agent.label} no está instalado`);
+    throw new Error(`${agent.label} is not installed`);
   }
 
   let command;
@@ -129,7 +229,7 @@ function mapConnectionError(err, host) {
   const msg = String(err?.message || err || '');
   const code = err?.code || '';
   if (err?.level === 'client-authentication' || /authentication/i.test(msg)) {
-    return 'Contraseña SSH incorrecta';
+    return 'Incorrect SSH password';
   }
   if (
     code === 'ETIMEDOUT' ||
@@ -138,7 +238,7 @@ function mapConnectionError(err, host) {
     code === 'ECONNREFUSED' ||
     /timed out|timeout|unreachable|ECONNREFUSED/i.test(msg)
   ) {
-    return `No se puede conectar con ${host} — comprueba el cable USB-C`;
+    return `Cannot connect to ${host} — check the USB-C cable`;
   }
   return msg || `Error al conectar con ${host}`;
 }
@@ -466,22 +566,24 @@ function triggerWake() {
 
 function launchViewerWindow(url) {
   const hudBin = path.join(__dirname, 'viewer', 'ReMarkableHUD');
-  fs.access(hudBin)
-    .then(() => {
-      hudProc = spawn(hudBin, [url], {
-        stdio: ['pipe', 'inherit', 'inherit'],
-      });
-      hudProc.on('exit', () => {
-        hudProc = null;
-        if (!shuttingDown) {
-          shutdown();
-        }
-      });
-    })
-    .catch(() => {
-      const fallback = spawn('open', [url], { detached: true, stdio: 'ignore' });
-      fallback.unref();
-    });
+  const canUseHud = IS_MAC && existsSync(hudBin);
+  if (!canUseHud) {
+    openExternal(url);
+    return;
+  }
+  hudProc = spawn(hudBin, [url], {
+    stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  hudProc.on('error', () => {
+    hudProc = null;
+    openExternal(url);
+  });
+  hudProc.on('exit', () => {
+    hudProc = null;
+    if (!shuttingDown) {
+      shutdown();
+    }
+  });
 }
 
 async function listenWithFallback(server, startPort, maxAttempts = 20) {
@@ -569,7 +671,7 @@ const httpServer = http.createServer(async (req, res) => {
       await fs.writeFile(SETTINGS_FILE, JSON.stringify({ agent, prompt }, null, 2));
       sendJson(res, 200, { ok: true, agent, prompt });
     } catch (err) {
-      sendJson(res, 400, { ok: false, error: err?.message || 'No se pudieron guardar los ajustes' });
+      sendJson(res, 400, { ok: false, error: err?.message || 'Could not save settings' });
     }
     return;
   }
@@ -686,7 +788,7 @@ const httpServer = http.createServer(async (req, res) => {
         });
         sendJson(res, 200, result);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err?.message || 'No se pudo enviar al agente' });
+        sendJson(res, 400, { ok: false, error: err?.message || 'Could not send to agent' });
       }
       return;
     }
@@ -833,7 +935,7 @@ wss.on('connection', (ws) => {
         JSON.stringify({
           type: 'status',
           ...rm.getStatus(),
-          error: err?.message || 'Mensaje inválido',
+          error: err?.message || 'Invalid message',
         }),
       );
     }
