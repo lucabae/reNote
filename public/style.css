@@ -1062,6 +1062,42 @@ body.is-mouse-active:not(.has-modal) .window-drag-grip {
   display: none;
 }
 
+.fix-window.is-opening {
+  animation: note-window-in 260ms var(--ease-spring) both;
+}
+
+.fix-window.is-closing {
+  animation: note-window-out 170ms ease-in both;
+}
+
+@keyframes note-window-in {
+  from {
+    opacity: 0;
+    translate: 0 -7px;
+    scale: 0.97 0.985;
+    box-shadow: 0 4px 14px rgba(20, 20, 22, 0.06);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+    box-shadow: var(--shadow-2);
+  }
+}
+
+@keyframes note-window-out {
+  from {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.985 0.975;
+  }
+}
+
 .fix-window.is-moving {
   border-color: var(--cmd);
   box-shadow: 0 0 0 1.5px rgba(37, 99, 235, 0.45), var(--shadow-2);

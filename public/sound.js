@@ -150,6 +150,22 @@ class SoundEngine {
           this.tone(740, 0.08, { gain: 0.035 });
           this.tone(988, 0.12, { gain: 0.03, delay: 0.05 });
           break;
+        case 'noteOpen':
+          this.noise(0.11, { gain: 0.009, freq: 2100, slide: 760, q: 0.55 });
+          this.tone(294, 0.12, { type: 'sine', gain: 0.018, slide: 392, delay: 0.018 });
+          break;
+        case 'noteClose':
+          this.noise(0.09, { gain: 0.008, freq: 900, slide: 360, q: 0.65 });
+          this.tone(392, 0.105, { type: 'sine', gain: 0.016, slide: 262, delay: 0.012 });
+          break;
+        case 'windowOpen':
+          this.noise(0.2, { gain: 0.016, freq: 420, slide: 1500, q: 0.7 });
+          this.tone(196, 0.16, { type: 'sine', gain: 0.022, slide: 262 });
+          break;
+        case 'windowClose':
+          this.noise(0.18, { gain: 0.014, freq: 1300, slide: 380, q: 0.7 });
+          this.tone(247, 0.15, { type: 'sine', gain: 0.02, slide: 165 });
+          break;
         default:
           break;
       }

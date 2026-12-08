@@ -166,6 +166,7 @@ let ws = null;
 let toastTimer = null;
 let toastHideTimer = null;
 let saveBadgeTimer = null;
+let fixWindowCloseTimer = null;
 let visionReqSeq = 0;
 const pendingVisionReqs = new Map();
 
@@ -1260,6 +1261,10 @@ function renderFixWindow(forceWidth = null) {
 function openFixWindow() {
   if (state.strokes.length === 0) return false;
   if (fixState.active) closeFixWindow();
+  if (fixWindowCloseTimer) {
+    clearTimeout(fixWindowCloseTimer);
+    fixWindowCloseTimer = null;
+  }
   disengageZoom();
 
   fixState.native = hasNativeHud();
@@ -1281,11 +1286,14 @@ function openFixWindow() {
     });
   } else {
     fixWindow.hidden = false;
+    fixWindow.classList.remove('is-closing');
+    fixWindow.classList.add('is-opening');
     fixWindow.classList.add('is-moving');
     fixWindow.classList.remove('is-fixed');
     fixHint.hidden = false;
     applyFixPosition();
   }
+  sound.play('noteOpen');
   updateEmptyHint();
   return true;
 }
@@ -1324,18 +1332,52 @@ function fixFixWindow() {
   showToast('Pinned · hover note to close', 'success', { silent: true });
 }
 
+const FIX_WINDOW_CLOSE_MS = 170;
+
+window.__playNoteWindowSound = (transition) => {
+  if (transition === 'open') sound.play('noteOpen');
+  if (transition === 'close') sound.play('noteClose');
+};
+
+window.__playWindowSound = (transition) => {
+  if (transition === 'open') sound.play('windowOpen');
+  if (transition === 'close') sound.play('windowClose');
+};
+
+fixWindow.addEventListener('animationend', (event) => {
+  if (event.target === fixWindow && event.animationName === 'note-window-in') {
+    fixWindow.classList.remove('is-opening');
+  }
+});
+
 function closeFixWindow() {
+  const wasOpen = fixState.active || !fixWindow.hidden;
   if (fixState.native) {
     notifyHud('fixClose');
+  }
+  if (wasOpen && !fixWindow.classList.contains('is-closing')) {
+    sound.play('noteClose');
   }
   fixState.active = false;
   fixState.native = false;
   fixState.hasLastPen = false;
   fixState.wasTouching = false;
   fixState.lastTapTime = 0;
-  fixWindow.hidden = true;
-  fixWindow.classList.remove('is-moving', 'is-fixed');
+  fixWindow.classList.remove('is-opening', 'is-moving', 'is-fixed');
   fixHint.hidden = false;
+  if (fixWindowCloseTimer) clearTimeout(fixWindowCloseTimer);
+  const closeDelay = reducedMotionQuery?.matches ? 0 : FIX_WINDOW_CLOSE_MS;
+  if (closeDelay === 0) {
+    fixWindow.hidden = true;
+    fixWindow.classList.remove('is-closing');
+  } else {
+    fixWindow.classList.add('is-closing');
+    fixWindowCloseTimer = setTimeout(() => {
+      fixWindow.hidden = true;
+      fixWindow.classList.remove('is-closing');
+      fixWindowCloseTimer = null;
+    }, closeDelay);
+  }
   clearPenHover();
   updateEmptyHint();
 }

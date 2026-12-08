@@ -274,6 +274,7 @@ final class NoteWindow {
     private var targetOrigin: NSPoint?
     private var motionTimer: Timer?
     private var isHovered = false
+    private var isClosing = false
 
     var frame: NSRect { panel.frame }
 
@@ -306,7 +307,21 @@ final class NoteWindow {
         panel.setFrameOrigin(
             NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
         )
+        let targetFrame = panel.frame
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduceMotion {
+            panel.setFrame(Self.scaled(targetFrame, by: 0.97), display: false)
+            panel.alphaValue = 0
+        }
         panel.orderFrontRegardless()
+        if !reduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.26
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+                panel.animator().setFrame(targetFrame, display: true)
+            }
+        }
     }
 
     deinit {
@@ -402,11 +417,37 @@ final class NoteWindow {
     }
 
     func close() {
+        guard !isClosing else { return }
+        isClosing = true
         stopMotion()
         targetOrigin = nil
         card.showsClose = false
         panel.ignoresMouseEvents = true
-        panel.orderOut(nil)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            panel.orderOut(nil)
+            return
+        }
+
+        let closeFrame = Self.scaled(panel.frame, by: 0.975)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.17
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            panel.animator().setFrame(closeFrame, display: true)
+        }, completionHandler: { [panel] in
+            panel.orderOut(nil)
+            panel.alphaValue = 1
+        })
+    }
+
+    private static func scaled(_ frame: NSRect, by scale: CGFloat) -> NSRect {
+        let size = NSSize(width: frame.width * scale, height: frame.height * scale)
+        return NSRect(
+            x: frame.midX - size.width / 2,
+            y: frame.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 }
 
@@ -418,6 +459,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var previewNote: NoteWindow?
     private var pinnedNotes: [NoteWindow] = []
     private var hoverTimer: Timer?
+    private var isHidingPanel = false
+    private var visibilityGeneration = 0
     private let targetURL: URL
 
     init(url: URL) {
@@ -433,10 +476,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupStdinListener()
 
         webView.load(URLRequest(url: targetURL))
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.alphaValue = 0
+        }
         panel.orderFrontRegardless()
         // Ordering the window front lets macOS (or Stage Manager) re-place it,
         // so dock it after the window is actually on screen.
         positionDocked()
+        animatePanelIn()
     }
 
     /// Right edge of the active screen, vertically centred.
@@ -585,20 +632,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func wakeWindow() {
-        let wasHidden = !panel.isVisible
+        // A pending hide-fade must not order the window out after it is shown again.
+        visibilityGeneration &+= 1
+        let wasHidden = !panel.isVisible || isHidingPanel
+        isHidingPanel = false
         if panel.isMiniaturized {
             panel.deminiaturize(nil)
+        }
+        if wasHidden && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.alphaValue = 0
+        } else {
+            panel.alphaValue = 1
         }
         panel.orderFrontRegardless()
         // Re-ordering a hidden window lets the OS re-place it (Stage Manager,
         // display changes), so restore the docked position only in that case.
         if wasHidden {
             positionDocked()
+            animatePanelIn()
+            playWindowTransition("open")
         }
     }
 
     func hideWindow() {
-        panel.orderOut(nil)
+        guard panel.isVisible, !isHidingPanel else { return }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            panel.orderOut(nil)
+            return
+        }
+
+        isHidingPanel = true
+        visibilityGeneration &+= 1
+        let generation = visibilityGeneration
+        playWindowTransition("close")
+        animatePanelLayer(translation: -6, duration: 0.18)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.18
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.visibilityGeneration == generation else { return }
+                self.isHidingPanel = false
+                self.panel.orderOut(nil)
+                self.panel.alphaValue = 1
+            }
+        })
+    }
+
+    private func animatePanelIn() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            panel.alphaValue = 1
+            return
+        }
+        animatePanelLayer(translation: -6, duration: 0.24, rising: true)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.24
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    /// Slides the web content a few points to give the window a sense of
+    /// settling, without touching the panel frame (Stage Manager may re-place it).
+    private func animatePanelLayer(translation: CGFloat, duration: CFTimeInterval, rising: Bool = false) {
+        guard let layer = panel.contentView?.layer else { return }
+        let move = CABasicAnimation(keyPath: "transform.translation.y")
+        move.fromValue = translation
+        move.toValue = 0
+        move.duration = duration
+        move.timingFunction = CAMediaTimingFunction(name: rising ? .easeOut : .easeIn)
+        layer.add(move, forKey: "window-transition")
+    }
+
+    private func playWindowTransition(_ transition: String) {
+        webView.evaluateJavaScript(
+            "window.__playWindowSound && window.__playWindowSound('\(transition)')",
+            completionHandler: nil
+        )
     }
 
     func reloadPage() {
@@ -675,6 +786,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let note = NoteWindow(image: image, size: NSSize(width: width, height: height))
             note.onClose = { [weak self, weak note] in
                 guard let self, let note else { return }
+                self.webView.evaluateJavaScript(
+                    "window.__playNoteWindowSound && window.__playNoteWindowSound('close')",
+                    completionHandler: nil
+                )
                 self.dismiss(note)
             }
             previewNote = note
